@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+.venv/
+pip-log.txt
+pip-delete-this-directory.txt
+downloads/
+ipython_log.py
+
+# Distribution / packaging
+bin/
+build/
+develop-eggs/
+dist/
+eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Testing / Linting
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local configuration & secrets
+.env
+.env.local
+.env.*.local
+*.secret
+secrets/
+
+# Large datasets & models cache (if any)
+data/dataset/
+runs/
+samples/
+*.pt
+*.pth
+*.bin
+*.onnx

@@ -1,0 +1,85 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ds-jf"
+version = "0.1.0"
+description = "Dual-Space Jamba Flow (DS-JF) Engine research and training stack."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pyyaml>=6.0.1",
+    "rich",
+    "torch>=2.5.0",
+    "triton>=3.0.0",
+    "xformers>=0.0.28",
+    "einops",
+    "numpy",
+    "diffusers",
+    "transformers",
+    "accelerate",
+    "huggingface-hub",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+    "ruff",
+    "pre-commit",
+]
+all = [
+    "pyyaml>=6.0.1",
+    "rich",
+    "torch>=2.5.0",
+    "triton>=3.0.0",
+    "xformers>=0.0.28",
+    "einops",
+    "numpy",
+    "diffusers",
+    "transformers",
+    "accelerate",
+    "huggingface-hub",
+    "pytest>=8.2.0",
+    "ruff",
+    "pre-commit",
+]
+
+[project.scripts]
+ds-train = "training.cli:main"
+ds-sample = "scripts.sample:main"
+ds-prepare-latents = "data.utils.prepare_dataset:main"
+ds-prepare-text-cache = "data.utils.prepare_text_cache:main"
+ds-prepare-training-cache = "data.utils.prepare_training_cache:main"
+ds-eval = "training.cli:eval_main"
+ds-cache-validate = "data.utils.validate_cache:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["data*", "models*", "kernels*", "training*", "evaluation*", "scripts*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = [
+    "data/dataset",
+    "runs",
+    "samples",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ANN", "D2", "D3", "D4"]
+ignore = ["E501", "ANN401", "D100", "D101", "D102", "D103", "D104", "D105", "D107"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["ANN", "E402"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+known-first-party = ["src"]
