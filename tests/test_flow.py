@@ -1,0 +1,56 @@
+"""Unit tests for Continuous Flow Matching loss and ODE Trajectory Solvers."""
+
+import torch
+import torch.nn as nn
+
+from models.flow.flow_matching import ContinuousFlowMatching, EulerODESolver, HeunODESolver
+
+
+class MockVelocityModel(nn.Module):
+    """Mock model representing velocity field vt(xt)."""
+
+    def forward(self, xt: torch.Tensor, t: torch.Tensor, cond: torch.Tensor = None) -> torch.Tensor:
+        # Simple velocity field
+        return 0.5 * xt
+
+
+def test_flow_matching_loss() -> None:
+    """Verifies that CFM loss calculation executes successfully."""
+    batch_size = 2
+    c, h, w = 16, 32, 32
+    x1 = torch.randn(batch_size, c, h, w)
+    x0 = torch.randn(batch_size, c, h, w)
+    cond = torch.randn(batch_size, 77, 1024)
+
+    model = MockVelocityModel()
+    cfm = ContinuousFlowMatching()
+    loss = cfm.compute_loss(model, x1, x0, cond)
+
+    assert loss.ndim == 0, "Loss should be a scalar tensor"
+    assert not torch.isnan(loss), "Flow matching loss is NaN"
+
+
+def test_ode_solvers() -> None:
+    """Tests Euler and Heun ODE solvers for few-step samplers."""
+    batch_size = 2
+    c, h, w = 16, 32, 32
+    z0 = torch.randn(batch_size, c, h, w)
+    cond = torch.randn(batch_size, 77, 1024)
+    model = MockVelocityModel()
+
+    # Euler solver (4 steps)
+    euler_solver = EulerODESolver(steps=4)
+    z_final_euler = euler_solver.solve(model, z0, cond=cond)
+    assert z_final_euler.shape == z0.shape, "Euler solver changed output shapes"
+    assert not torch.isnan(z_final_euler).any(), "NaN found in Euler output"
+
+    # Heun solver (4 steps)
+    heun_solver = HeunODESolver(steps=4)
+    z_final_heun = heun_solver.solve(model, z0, cond=cond)
+    assert z_final_heun.shape == z0.shape, "Heun solver changed output shapes"
+    assert not torch.isnan(z_final_heun).any(), "NaN found in Heun output"
+
+    # Test reverse ODE inversion
+    z_inverted = heun_solver.solve(model, z_final_heun, cond=cond, reverse=True)
+    assert z_inverted.shape == z0.shape
+    assert not torch.isnan(z_inverted).any()

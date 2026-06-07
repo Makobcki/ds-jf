@@ -23,15 +23,78 @@ def test_fused_adaln_zero() -> None:
 
 
 def test_fused_dequant_gemm() -> None:
-    """Tests the custom fused dequantization + GEMM operation."""
+    """Tests the custom fused dequantization + GEMM operation, including forward/backward and GPU if available."""
     from kernels.fused_ops import fused_dequant_gemm
 
-    m, n, k = 4, 8, 16
-    activations = torch.randn(m, k)
-    weights = torch.randn(n, k)
-    scales = torch.randn(n, k)
+    # Test on CPU and GPU (if available)
+    devices = ["cpu"]
+    if torch.cuda.is_available():
+        devices.append("cuda")
 
-    out = fused_dequant_gemm(weights, activations, scales)
+    for device in devices:
+        m, n, k = 8, 16, 32
 
-    assert out.shape == (m, n), f"Expected shape {(m, n)}, got {out.shape}"
-    assert not torch.isnan(out).any(), "NaN detected in fused dequant gemm output"
+        # Test float32 and float16
+        dtypes = [torch.float32]
+        if device == "cuda":
+            dtypes.append(torch.float16)
+
+        for dtype in dtypes:
+            # Inputs requiring grad
+            activations = torch.randn(m, k, device=device, dtype=dtype, requires_grad=True)
+            weights = torch.randn(n, k, device=device, dtype=dtype, requires_grad=True)
+            scales = torch.randn(n, k, device=device, dtype=dtype, requires_grad=True)
+
+            # Reference computation
+            dequant_w_ref = weights * scales
+            out_ref = activations @ dequant_w_ref.t()
+
+            # Custom fused computation
+            out = fused_dequant_gemm(weights, activations, scales)
+
+            assert out.shape == (m, n), f"Expected shape {(m, n)}, got {out.shape}"
+            assert not torch.isnan(out).any(), (
+                f"NaN detected in fused dequant gemm output on {device}"
+            )
+
+            # Verify forward precision
+            max_diff_fwd = torch.max(torch.abs(out - out_ref)).item()
+            threshold = 2e-2 if device == "cuda" else 1e-3
+            assert max_diff_fwd < threshold, (
+                f"Forward mismatch: diff={max_diff_fwd} on {device} with {dtype}"
+            )
+
+            # Test backward pass
+            grad_output = torch.randn(m, n, device=device, dtype=dtype)
+
+            # Reference backward
+            out_ref.backward(grad_output)
+            grad_act_ref = activations.grad.clone()
+            grad_w_ref = weights.grad.clone()
+            grad_s_ref = scales.grad.clone()
+
+            # Reset grads
+            activations.grad = None
+            weights.grad = None
+            scales.grad = None
+
+            # Custom backward
+            out.backward(grad_output)
+            grad_act = activations.grad
+            grad_w = weights.grad
+            grad_s = scales.grad
+
+            # Verify backward precision
+            diff_act = torch.max(torch.abs(grad_act - grad_act_ref)).item()
+            diff_w = torch.max(torch.abs(grad_w - grad_w_ref)).item()
+            diff_s = torch.max(torch.abs(grad_s - grad_s_ref)).item()
+
+            assert diff_act < threshold, (
+                f"Gradient mismatch for activations: diff={diff_act} on {device} with {dtype}"
+            )
+            assert diff_w < threshold, (
+                f"Gradient mismatch for weights: diff={diff_w} on {device} with {dtype}"
+            )
+            assert diff_s < threshold, (
+                f"Gradient mismatch for scales: diff={diff_s} on {device} with {dtype}"
+            )
