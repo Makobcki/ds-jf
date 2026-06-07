@@ -1,0 +1,144 @@
+"""Unified Dual-Head Encoder implementation with Spatial and Semantic heads."""
+
+from typing import Any
+
+import torch
+import torch.nn as nn
+
+
+class UnifiedDualHeadEncoder(nn.Module):
+    """Unified encoder that processes images and splits into two heads.
+
+    Eliminates redundant memory read-backs by executing Spatial and Semantic heads
+    in a single pass.
+    """
+
+    def __init__(
+        self,
+        in_channels: int = 3,
+        base_dim: int = 128,
+        spatial_dim: int = 16,
+        semantic_dim: int = 512,
+        num_quantizers: int = 4,
+        codebook_size: int = 1024,
+    ) -> None:
+        """Initializes the UnifiedDualHeadEncoder.
+
+        Args:
+            in_channels: Number of image channels (RGB = 3).
+            base_dim: Core feature dimension.
+            spatial_dim: Output dimension for Spatial Head.
+            semantic_dim: Target dimension for Semantic Head (matching CLIP space).
+            num_quantizers: Number of quantizers for Residual Vector Quantization.
+            codebook_size: Vocabulary size for RVQ codebooks.
+        """
+        super().__init__()
+        self.in_channels = in_channels
+        self.base_dim = base_dim
+        self.spatial_dim = spatial_dim
+        self.semantic_dim = semantic_dim
+
+        # Shared trunk
+        self.trunk = nn.Sequential(
+            nn.Conv2d(in_channels, base_dim, kernel_size=3, padding=1),
+            nn.SiLU(),
+            nn.Conv2d(base_dim, base_dim * 2, kernel_size=4, stride=2, padding=1),  # Downsample 2x
+            nn.SiLU(),
+            nn.Conv2d(
+                base_dim * 2, base_dim * 4, kernel_size=4, stride=2, padding=1
+            ),  # Downsample 4x
+            nn.SiLU(),
+        )
+
+        # Spatial Head (Phi_S): outputs high-resolution spatial feature map
+        self.spatial_head = nn.Sequential(
+            nn.Conv2d(base_dim * 4, spatial_dim, kernel_size=3, padding=1),
+            nn.SiLU(),
+        )
+
+        # Residual Vector Quantization (RVQ) placeholders for Phi_S
+        self.num_quantizers = num_quantizers
+        self.codebook_size = codebook_size
+        self.rvq_layers = nn.ModuleList(
+            [nn.Embedding(codebook_size, spatial_dim) for _ in range(num_quantizers)]
+        )
+
+        # Semantic Head (Phi_Sem): extracts low-dimensional global semantic representation
+        # via Attention Pooling (Q-projection is learnable query, KV are shared trunk outputs)
+        self.semantic_query = nn.Parameter(torch.randn(1, 1, base_dim * 4))
+        self.sem_attn = nn.MultiheadAttention(embed_dim=base_dim * 4, num_heads=8, batch_first=True)
+        self.semantic_proj = nn.Linear(base_dim * 4, semantic_dim)
+
+    def _quantize_rvq(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Performs Residual Vector Quantization on spatial features.
+
+        Args:
+            x: Unquantized spatial features of shape (B, C_s, H, W).
+
+        Returns:
+            A tuple of:
+                - quantized: Quantized features of shape (B, C_s, H, W).
+                - commit_loss: Quantization commitment loss.
+        """
+        # x shape: (B, C, H, W)
+        b, c, h, w = x.shape
+        flat_x = x.permute(0, 2, 3, 1).contiguous().view(-1, c)  # (B*H*W, C)
+
+        residual = flat_x.clone()
+        quantized_flat = torch.zeros_like(flat_x)
+        commit_loss = torch.tensor(0.0, device=x.device, dtype=x.dtype)
+
+        for i in range(self.num_quantizers):
+            # Compute distance between residual and codebook
+            codebook = self.rvq_layers[i].weight  # (Codebook_size, C)
+            # Simulating lookup: calculate pairwise L2 distance
+            dists = torch.cdist(residual, codebook)  # (B*H*W, Codebook_size)
+            indices = torch.argmin(dists, dim=-1)
+
+            # Retrieve quantized vectors
+            q_vectors = self.rvq_layers[i](indices)
+            quantized_flat += q_vectors
+            residual -= q_vectors
+
+            # Commit loss: ||z_e - sg(z_q)||^2
+            commit_loss += nn.functional.mse_loss(flat_x, q_vectors.detach())
+
+        # Straight-through estimator to propagate gradients to the unquantized encoder output
+        quantized_flat_ste = flat_x + (quantized_flat - flat_x).detach()
+        quantized = quantized_flat_ste.view(b, h, w, c).permute(0, 3, 1, 2).contiguous()
+        return quantized, commit_loss
+
+    def forward(self, img: torch.Tensor) -> dict[str, Any]:
+        """Forward pass of the Unified Encoder.
+
+        Args:
+            img: Image tensor of shape (B, 3, H, W).
+
+        Returns:
+            A dictionary containing:
+                - 'spatial_features': Quantized tensor of shape (B, C_s, H_latent, W_latent).
+                - 'semantic_features': Semantic vector of shape (B, C_sem).
+                - 'quantization_loss': Commit loss scalar.
+        """
+        # Shared computation trunk
+        shared_feats = self.trunk(img)  # (B, C_trunk, H_t, W_t)
+        b, c, h, w = shared_feats.shape
+
+        # 1. Spatial Head & RVQ
+        spatial_unquantized = self.spatial_head(shared_feats)  # (B, C_s, H_t, W_t)
+        spatial_quantized, quant_loss = self._quantize_rvq(spatial_unquantized)
+
+        # 2. Semantic Head (Attention Pooling)
+        # Flatten shared features for attention: (B, H*W, C_trunk)
+        flat_shared = shared_feats.flatten(2).transpose(1, 2)
+        # Expand query: (B, 1, C_trunk)
+        query = self.semantic_query.expand(b, -1, -1)
+        # Attention pooling: Query attends to flattened features
+        attn_out, _ = self.sem_attn(query, flat_shared, flat_shared)  # (B, 1, C_trunk)
+        semantic_features = self.semantic_proj(attn_out.squeeze(1))  # (B, C_sem)
+
+        return {
+            "spatial_features": spatial_quantized,
+            "semantic_features": semantic_features,
+            "quantization_loss": quant_loss,
+        }
