@@ -1,0 +1,23 @@
+training:
+  learning_rate: 1.0e-4
+  batch_size: 16
+  num_epochs: 100
+  precision: "bf16"
+  grad_clip: 1.0
+
+  flow_matching:
+    sigma_min: 1.0e-4
+    path_type: "linear"  # Straight-line ODE trajectory
+
+  distillation:
+    teacher_model_path: "checkpoints/teacher_flow_matching"
+    num_steps: 4  # Target few-step student inference steps
+    adversarial_weight: 0.1
+    perceptual_weight: 0.5
+    mse_weight: 1.0
+
+  reward_tuning:
+    enabled: true
+    reward_model: "ImageReward"
+    reward_weight: 0.05
+    dpo_beta: 0.1
