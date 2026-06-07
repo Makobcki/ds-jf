@@ -70,17 +70,53 @@ class Mamba2DMixer(nn.Module):
             x: Input tensor of shape (B, L, D).
             dt: Time steps of shape (B, L, D).
             A: Transition matrix of shape (D, N).
-            B: Input matrix of shape (B, L, N).
-            C: Output matrix of shape (B, L, N).
+            B: Input matrix of shape (B, L, N) or (B, L, 2*N + D).
+            C: Output matrix of shape (B, L, N) or (B, L, 2*N + D).
 
         Returns:
             Output tensor of shape (B, L, D) after scan.
         """
-        # Placeholder for hardware-aware parallel associative scan.
-        # Simulates scan dynamics: h_t = A_t * h_{t-1} + B_t * x_t; y_t = C_t * h_t
         batch_size, seq_len, dim = x.shape
-        # Real scanning would use Triton fused ops. Here we simulate it:
-        return x * torch.sigmoid(dt)
+
+        # Parse B, C and x_ssm from B and C if they are the full projection tensor
+        if B.shape[-1] == self.state_dim * 2 + self.inner_dim:
+            B_parsed, C_parsed, x_ssm = torch.split(
+                B, [self.state_dim, self.state_dim, self.inner_dim], dim=-1
+            )
+        else:
+            B_parsed, C_parsed, x_ssm = B, C, x
+
+        # Ensure dt is positive and compute transition matrices
+        dt_soft = nn.functional.softplus(dt)  # (B, L, D)
+        A_neg = -torch.exp(A)  # (D, N)
+
+        # Discretize: dA = exp(dt * A), dB = dt * B, dB_x = dB * x
+        # dt_expanded: (B, L, D, 1)
+        dt_expanded = dt_soft.unsqueeze(-1)
+        # A_expanded: (1, 1, D, N)
+        A_expanded = A_neg.unsqueeze(0).unsqueeze(0)
+        dA = torch.exp(dt_expanded * A_expanded)  # (B, L, D, N)
+
+        # B_expanded: (B, L, 1, N)
+        B_expanded = B_parsed.unsqueeze(-2)
+        dB = dt_expanded * B_expanded  # (B, L, D, N)
+
+        # x_ssm_expanded: (B, L, D, 1)
+        x_ssm_expanded = x_ssm.unsqueeze(-1)
+        dB_x = dB * x_ssm_expanded  # (B, L, D, N)
+
+        # Run recurrence
+        h = torch.zeros(batch_size, self.inner_dim, self.state_dim, device=x.device, dtype=x.dtype)
+        y = torch.zeros(batch_size, seq_len, self.inner_dim, device=x.device, dtype=x.dtype)
+
+        # C_expanded: (B, L, 1, N)
+        C_expanded = C_parsed.unsqueeze(-2)
+
+        for t in range(seq_len):
+            h = dA[:, t] * h + dB_x[:, t]
+            y[:, t, :] = torch.sum(h * C_expanded[:, t], dim=-1)
+
+        return y
 
     def forward(self, x: torch.Tensor, routing_weights: torch.Tensor | None = None) -> torch.Tensor:
         """Forward pass for the 2D-SSM Mixer.
