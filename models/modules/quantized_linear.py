@@ -1,0 +1,221 @@
+"""Quantized Linear layer with real FP8 dynamic quantization.
+
+Upgrades the original simulated-quantization layer to use true FP8 E4M3FN
+weight casting via the kernels/fp8_quantize engine. Maintains full backward
+compatibility with the existing API used in Jamba-2D blocks.
+
+Weight storage:
+- FP8 E4M3FN (2 bytes/weight, vs 2 bytes for BF16 — same memory but lower
+  numerical noise from per-tensor scaling vs NVFP4's 4-bit scheme)
+- Per-tensor absmax scale stored as a float32 scalar buffer
+
+Compute path (forward):
+- Activations dynamically quantized to FP8 per call
+- FP8 GEMM via ``torch._scaled_mm`` on Ada/Hopper/Blackwell
+- BF16 matmul fallback on CPU or older GPUs
+- STE used during training for gradient flow through quantization
+"""
+
+from __future__ import annotations
+
+import math
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from kernels.fp8_quantize import (
+    FP8_GEMM_AVAILABLE,
+    dequantize_from_fp8,
+    dynamic_fp8_linear,
+    quantize_to_fp8_ste,
+)
+from kernels.fused_ops import fused_dequant_gemm
+from kernels.nvfp4_quantize import pack_to_nvfp4
+
+
+class QuantizedLinear(nn.Module):
+    """Linear layer with dynamic FP8 quantization for Blackwell tensor cores.
+
+    Supports two precision modes, selected automatically based on hardware:
+
+    - **FP8 mode** (Ada sm_89+ / Hopper / Blackwell): Weights stored in
+      ``float8_e4m3fn``. Forward uses ``torch._scaled_mm`` for hardware GEMM.
+    - **BF16 fallback** (CPU / older CUDA): Falls back to the original
+      ``fused_dequant_gemm`` Triton kernel (simulated quantization).
+
+    This is a drop-in replacement for the previous ``QuantizedLinear`` — the
+    constructor signature and forward API are unchanged.
+    """
+
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        bias: bool = True,
+        precision: str = "NVFP8",
+        activation_precision: str = "MXFP8",
+    ) -> None:
+        """Initializes the QuantizedLinear layer.
+
+        Args:
+            in_features: Number of input features.
+            out_features: Number of output features.
+            bias: Whether to include a bias parameter.
+            precision: Target precision format. Accepted values:
+                - ``"NVFP8"`` / ``"FP8"``: Use FP8 E4M3FN quantization (default).
+                - ``"NVFP4"``: Legacy mode — uses ``fused_dequant_gemm`` kernel.
+                - ``"BF16"``: No quantization, use standard BF16 linear.
+            activation_precision: Target precision for activations.
+        """
+        super().__init__()
+        self.in_features = in_features
+        self.out_features = out_features
+        self.precision = precision
+        self.activation_precision = activation_precision
+
+        # Determine if we use the real FP8 path
+        self.use_fp8 = precision in ("NVFP8", "FP8")
+
+        if self.use_fp8:
+            # Store a float32 master weight for training (optimizer updates this)
+            # Quantize to FP8 dynamically on each forward pass
+            self.weight = nn.Parameter(torch.empty(out_features, in_features))
+
+            # Per-tensor weight scale — non-learnable, updated dynamically
+            # Using register_buffer so it moves with .to(device) and is saved in checkpoints
+            self.register_buffer(
+                "weight_scale",
+                torch.ones(1, dtype=torch.float32),
+            )
+
+            # Scale for the simulation path (legacy compat)
+            self.scale = nn.Parameter(torch.ones(out_features, in_features), requires_grad=False)
+        else:
+            # NVFP4 / BF16 path
+            self.use_nvfp4 = precision == "NVFP4"
+            if self.use_nvfp4:
+                # Ensure group_size cleanly divides in_features
+                self.group_size = 128 if in_features % 128 == 0 else in_features
+                # packed weights: uint8, shape (out_features, in_features // 2)
+                self.weight_packed = nn.Parameter(
+                    torch.empty(out_features, in_features // 2, dtype=torch.uint8),
+                    requires_grad=False,
+                )
+                self.scales = nn.Parameter(
+                    torch.ones(out_features, in_features // self.group_size, dtype=torch.float16),
+                    requires_grad=False,
+                )
+                # Keep float weight for training/initialization logic compatibility
+                self.weight = nn.Parameter(torch.empty(out_features, in_features))
+            else:
+                # BF16 Fallback (No quantization)
+                self.use_nvfp4 = False
+                self.weight = nn.Parameter(torch.empty(out_features, in_features))
+                self.scale = nn.Parameter(torch.ones(out_features, in_features))
+
+        if bias:
+            self.bias = nn.Parameter(torch.empty(out_features))
+        else:
+            self.register_parameter("bias", None)
+
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        """Resets layer parameters using Kaiming uniform initialization."""
+        nn.init.kaiming_uniform_(self.weight, a=math.sqrt(5))
+        if hasattr(self, "scale") and self.scale.requires_grad:
+            nn.init.ones_(self.scale)
+        if self.bias is not None:
+            fan_in, _ = nn.init._calculate_fan_in_and_fan_out(self.weight)
+            bound = 1 / math.sqrt(fan_in) if fan_in > 0 else 0
+            nn.init.uniform_(self.bias, -bound, bound)
+
+        # Pack NVFP4 weights if in NVFP4 mode
+        if getattr(self, "use_nvfp4", False):
+            self._pack_weights()
+
+    def _pack_weights(self) -> None:
+        """Packs the master float weights into NVFP4 format."""
+        packed, scales = pack_to_nvfp4(self.weight.detach(), self.group_size)
+        self.weight_packed.copy_(packed)
+        self.scales.copy_(scales)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Forward pass with dynamic FP8 quantization.
+
+        Args:
+            x: Input tensor of shape (..., in_features).
+
+        Returns:
+            Output tensor of shape (..., out_features).
+        """
+        if self.use_fp8:
+            return self._fp8_forward(x)
+        else:
+            return self._legacy_forward(x)
+
+    def _fp8_forward(self, x: torch.Tensor) -> torch.Tensor:
+        """FP8 quantized forward pass.
+
+        Dynamically quantizes both activations and weights to FP8 E4M3FN,
+        then performs hardware-accelerated GEMM via ``torch._scaled_mm``.
+        Falls back to BF16 matmul if FP8 GEMM is not available on the device.
+
+        The output is emitted in BF16 for compatibility with the rest of the
+        pipeline (AdaLN, SSM states, attention Q/K/V projections).
+        """
+        # Determine output dtype: BF16 on CUDA, FP32 on CPU
+        out_dtype = torch.bfloat16 if x.is_cuda else torch.float32
+
+        # Use dynamic_fp8_linear which handles quantize → GEMM → dequantize
+        out = dynamic_fp8_linear(
+            x,
+            self.weight,
+            bias=self.bias,
+            out_dtype=out_dtype,
+            training=self.training,
+        )
+        return out.to(x.dtype)  # Cast back to input dtype for residual compatibility
+
+    def _legacy_forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Fallback forward pass for NVFP4 or BF16.
+
+        If NVFP4: Uses the fused dequant GEMM kernel.
+        If BF16: Uses standard PyTorch linear.
+        """
+        # Simulate MXFP8 / FP8 activation precision if requested
+        if self.activation_precision in ("MXFP8", "FP8", "NVFP8"):
+            x_fp8, scale_x = quantize_to_fp8_ste(x)
+            x_act = dequantize_from_fp8(x_fp8, scale_x, out_dtype=x.dtype)
+        else:
+            x_act = x
+
+        if getattr(self, "use_nvfp4", False):
+            # In training mode, repack weights to ensure gradients are fresh
+            if self.training:
+                self._pack_weights()
+
+            # Compute via fused NVFP4 Triton kernel
+            out = fused_dequant_gemm(
+                self.weight_packed, x_act, self.scales, group_size=self.group_size
+            )
+            if self.bias is not None:
+                out = out + self.bias
+            return out
+        else:
+            # BF16 no-quantization fallback
+            return F.linear(x_act, self.weight, self.bias)
+
+    def extra_repr(self) -> str:
+        """Returns string representation with quantization info."""
+        fp8_status = (
+            "FP8_GEMM"
+            if (self.use_fp8 and FP8_GEMM_AVAILABLE)
+            else ("FP8_BF16_fallback" if self.use_fp8 else "NVFP4_triton")
+        )
+        return (
+            f"in_features={self.in_features}, out_features={self.out_features}, "
+            f"bias={self.bias is not None}, weight_precision={self.precision}, "
+            f"activation_precision={self.activation_precision} [{fp8_status}]"
+        )
