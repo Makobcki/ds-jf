@@ -3,14 +3,16 @@
 import torch
 import torch.nn as nn
 
-from models.modules.attention import SparseGlobalAttention
+from models.modules.attention import FlashDenseAttention, SparseGlobalAttention
+from models.modules.controller import LearnedScanRouter
+from models.modules.kv_cache import KVCache
 from models.modules.ssm_mixer import Mamba2DMixer
 
 
 class SpatialAdaLNZero(nn.Module):
     """Spatial Adaptive Layer Normalization (AdaLN-Zero) with coordinate density mapping.
 
-    Injects spatial coordinates (x, y) into the block layers using weight modulation.
+    Injects spatial coordinates (x, y) and time/text conditioning into the block layers using weight modulation.
     """
 
     def __init__(self, dim: int) -> None:
@@ -27,16 +29,20 @@ class SpatialAdaLNZero(nn.Module):
             nn.SiLU(),
             nn.Linear(dim, 6 * dim),  # scale/shift/gate for 2 modules (Attention and SSM)
         )
-        self.norm = nn.LayerNorm(dim, elementwise_affine=False)
+        # Projection layer for global conditioning embedding
+        self.cond_proj = nn.Sequential(
+            nn.SiLU(),
+            nn.Linear(dim, 6 * dim),
+        )
 
     def forward(
-        self, x: torch.Tensor, coords: torch.Tensor
+        self, coords: torch.Tensor, cond_emb: torch.Tensor | None = None
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Forward pass for the Spatial AdaLN-Zero normalization.
 
         Args:
-            x: Input tensor of shape (B, N, C).
             coords: Coordinate maps of shape (B, N, 2) where each coordinate is (x, y).
+            cond_emb: Optional joint conditioning embedding of shape (B, C).
 
         Returns:
             Tuple containing modulated scale/shift/gate parameters.
@@ -44,12 +50,14 @@ class SpatialAdaLNZero(nn.Module):
         # Map coordinates to AdaLN parameters
         # coords shape: (B, N, 2) -> average/pool or per-token modulation
         params = self.modulation_proj(coords)  # (B, N, 6 * dim)
+
+        # Incorporate global time/text conditioning if present
+        if cond_emb is not None:
+            params = params + self.cond_proj(cond_emb).unsqueeze(1)  # (B, 1, 6 * dim)
+
         scale_a, shift_a, gate_a, scale_s, shift_s, gate_s = params.chunk(6, dim=-1)
 
-        # Normalize input
-        x_norm = self.norm(x)
-
-        return x_norm, scale_a, shift_a, gate_a, scale_s, shift_s, gate_s
+        return scale_a, shift_a, gate_a, scale_s, shift_s, gate_s
 
 
 class Jamba2DBlock(nn.Module):
@@ -62,6 +70,7 @@ class Jamba2DBlock(nn.Module):
         head_dim: int = 64,
         state_dim: int = 64,
         block_size: int = 16,  # 16x16 tokens = 256 tokens per block
+        scan_directions: int = 4,
     ) -> None:
         """Initializes the Jamba-2D block.
 
@@ -71,35 +80,42 @@ class Jamba2DBlock(nn.Module):
             head_dim: Dimensionality of each head.
             state_dim: SSM state dimension.
             block_size: Spatial block size for dense attention.
+            scan_directions: Number of scanning directions.
         """
         super().__init__()
         self.dim = dim
         self.block_size = block_size
         self.tokens_per_block = block_size * block_size
+        self.scan_directions = scan_directions
 
         # Spatial AdaLN-Zero for weight modulation and conditioning
         self.spatial_norm = SpatialAdaLNZero(dim)
 
-        # Local Dense Attention inside the block (FlashAttention / dense dot-product)
-        self.local_attn = nn.MultiheadAttention(
-            embed_dim=dim, num_heads=num_heads, batch_first=True
+        # Local Dense Attention inside the block (SDPA → FlashAttention-2/3 on CUDA)
+        self.local_attn = FlashDenseAttention(
+            dim=dim,
+            num_heads=num_heads,
+            head_dim=head_dim,
         )
 
         # Inter-block SSM for global sequence and boundary crossing state transitions
-        self.ssm_mixer = Mamba2DMixer(dim=dim, state_dim=state_dim)
+        self.ssm_mixer = Mamba2DMixer(dim=dim, state_dim=state_dim, scan_directions=scan_directions)
 
-    def _block_segment(self, x: torch.Tensor) -> tuple[torch.Tensor, int, int]:
+        # Learned Scan Router for content-dependent dynamic scanning path routing
+        self.router = LearnedScanRouter(in_channels=dim, num_routes=scan_directions)
+
+    def _block_segment(self, x: torch.Tensor, h: int, w: int) -> tuple[torch.Tensor, int, int]:
         """Segments input grid sequence into blocks of size (block_size x block_size).
 
         Args:
             x: Input tensor of shape (B, H*W, C).
+            h: Height dimension of the grid.
+            w: Width dimension of the grid.
 
         Returns:
-            Tuple: (segmented blocks of shape (B * Num_Blocks, block_size^2, C), original_H, original_W)
+            Tuple: (segmented blocks of shape (B * Num_Blocks, block_size^2, C), padded_H, padded_W)
         """
         batch_size, seq_len, dim = x.shape
-        grid_dim = int(seq_len**0.5)  # Assuming square grids
-        h, w = grid_dim, grid_dim
 
         # Reshape to 2D grid: (B, H, W, C)
         x_grid = x.view(batch_size, h, w, dim)
@@ -129,22 +145,30 @@ class Jamba2DBlock(nn.Module):
         return flat_blocks, h_padded, w_padded
 
     def _block_assemble(
-        self, flat_blocks: torch.Tensor, batch_size: int, h: int, w: int
+        self,
+        flat_blocks: torch.Tensor,
+        batch_size: int,
+        h_padded: int,
+        w_padded: int,
+        h_orig: int,
+        w_orig: int,
     ) -> torch.Tensor:
         """Reassembles segmented blocks back into the global sequence layout.
 
         Args:
             flat_blocks: Segmented blocks of shape (B * Num_Blocks, block_size^2, C).
             batch_size: Original batch size.
-            h: Padded height.
-            w: Padded width.
+            h_padded: Padded height.
+            w_padded: Padded width.
+            h_orig: Original height.
+            w_orig: Original width.
 
         Returns:
             Reassembled tensor of shape (B, H*W, C).
         """
         dim = flat_blocks.shape[-1]
-        num_blocks_h = h // self.block_size
-        num_blocks_w = w // self.block_size
+        num_blocks_h = h_padded // self.block_size
+        num_blocks_w = w_padded // self.block_size
 
         # Reshape flat_blocks back to grid representation
         blocks = flat_blocks.view(
@@ -156,50 +180,75 @@ class Jamba2DBlock(nn.Module):
             dim,
         )
         blocks = blocks.permute(0, 1, 3, 2, 4, 5).contiguous()
-        grid = blocks.view(batch_size, h, w, dim)
+        grid = blocks.view(batch_size, h_padded, w_padded, dim)
+
+        # Crop the padded area in 2D space to prevent sequence scrambling
+        grid_cropped = grid[:, :h_orig, :w_orig, :]
 
         # Flatten grid back to sequence
-        return grid.view(batch_size, h * w, dim)
+        return grid_cropped.reshape(batch_size, h_orig * w_orig, dim)
 
-    def forward(self, x: torch.Tensor, coords: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        coords: torch.Tensor,
+        cond_emb: torch.Tensor | None = None,
+        h: int | None = None,
+        w: int | None = None,
+        kv_cache: KVCache | None = None,
+    ) -> torch.Tensor:
         """Forward pass of the Jamba-2D block.
 
         Args:
             x: Input tensor of shape (B, N, C).
             coords: Coordinate maps of shape (B, N, 2).
+            cond_emb: Optional joint conditioning embedding of shape (B, C).
+            h: Optional height dimension of the grid.
+            w: Optional width dimension of the grid.
+            kv_cache: Optional KV Cache for attention.
 
         Returns:
             Output tensor of shape (B, N, C).
         """
         batch_size, seq_len, dim = x.shape
 
-        # 1. Normalization & Spatial Modulation using AdaLN-Zero
-        x_norm, scale_a, shift_a, gate_a, scale_s, shift_s, gate_s = self.spatial_norm(x, coords)
+        if h is None or w is None:
+            grid_dim = int(seq_len**0.5)
+            h = w = grid_dim
+
+        # 1. Normalization & Spatial Modulation parameters using AdaLN-Zero
+        scale_a, shift_a, gate_a, scale_s, shift_s, gate_s = self.spatial_norm(coords, cond_emb)
 
         # 2. Local Dense Attention within blocks
-        # First, modulate norm output for Attention input
-        x_attn_in = x_norm * (1 + scale_a) + shift_a
+        # Use custom fused kernel to perform normalization and weight modulation in SRAM
+        from kernels.fused_ops import fused_adaln_zero_mamba_first_layer
+
+        x_attn_in = fused_adaln_zero_mamba_first_layer(
+            x,
+            scale_a,
+            shift_a,
+            torch.ones_like(scale_a),
+            weight=self.local_attn.in_proj.weight,
+            bias=self.local_attn.in_proj.bias,
+        )
         # Segment into blocks
-        blocks, h_padded, w_padded = self._block_segment(x_attn_in)
-        # Execute self-attention inside blocks
-        blocks_attn, _ = self.local_attn(blocks, blocks, blocks)
+        blocks, h_padded, w_padded = self._block_segment(x_attn_in, h, w)
+        # Execute self-attention inside blocks (FlashAttention via SDPA)
+        blocks_attn = self.local_attn(blocks, kv_cache=kv_cache, pre_projected=True)
         # Reassemble to full sequence
-        assembled_attn = self._block_assemble(blocks_attn, batch_size, h_padded, w_padded)
+        assembled_attn = self._block_assemble(blocks_attn, batch_size, h_padded, w_padded, h, w)
         # Gate and add residual
-        # Handle padding truncation if necessary
-        assembled_attn = assembled_attn[:, :seq_len, :]
         x = x + gate_a * assembled_attn
 
         # 3. Inter-block SSM scanning
-        # Modulate norm output for SSM input
-        x_ssm_in = x_norm * (1 + scale_s) + shift_s
+        # Use custom fused kernel to perform normalization and weight modulation for SSM
+        x_ssm_in = fused_adaln_zero_mamba_first_layer(x, scale_s, shift_s, torch.ones_like(scale_s))
         # SSM mixer expects (B, C, H, W)
-        grid_dim = int(seq_len**0.5)
-        x_ssm_grid = (
-            x_ssm_in.view(batch_size, grid_dim, grid_dim, dim).permute(0, 3, 1, 2).contiguous()
-        )
-        ssm_out_grid = self.ssm_mixer(x_ssm_grid)  # (B, C, H, W)
-        ssm_out = ssm_out_grid.permute(0, 2, 3, 1).contiguous().view(batch_size, seq_len, dim)
+        x_ssm_grid = x_ssm_in.view(batch_size, h, w, dim).permute(0, 3, 1, 2).contiguous()
+        # Compute dynamic routing weights based on content semantics
+        routing_weights = self.router(x_ssm_grid)
+        ssm_out_grid = self.ssm_mixer(x_ssm_grid, routing_weights=routing_weights)  # (B, C, H, W)
+        ssm_out = ssm_out_grid.permute(0, 2, 3, 1).contiguous().view(batch_size, h * w, dim)
 
         # Gate and add residual
         x = x + gate_s * ssm_out
@@ -218,6 +267,7 @@ class Jamba2DBackbone(nn.Module):
         head_dim: int = 64,
         state_dim: int = 64,
         block_size: int = 16,
+        scan_directions: int = 4,
     ) -> None:
         """Initializes the Backbone assembly.
 
@@ -228,6 +278,7 @@ class Jamba2DBackbone(nn.Module):
             head_dim: Dimensionality of each attention head.
             state_dim: SSM state dimension.
             block_size: Block size for local attention segment.
+            scan_directions: Number of scanning directions.
         """
         super().__init__()
         self.dim = dim
@@ -242,6 +293,7 @@ class Jamba2DBackbone(nn.Module):
                     head_dim=head_dim,
                     state_dim=state_dim,
                     block_size=block_size,
+                    scan_directions=scan_directions,
                 )
                 for _ in range(num_layers)
             ]
@@ -255,30 +307,52 @@ class Jamba2DBackbone(nn.Module):
         )
         self.norm = nn.LayerNorm(dim)
 
-    def forward(self, x: torch.Tensor, coords: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        coords: torch.Tensor | None = None,
+        cond_emb: torch.Tensor | None = None,
+        h: int | None = None,
+        w: int | None = None,
+        kv_caches: list[KVCache] | None = None,
+    ) -> torch.Tensor:
         """Forward pass of the full Jamba-2D backbone.
 
         Args:
             x: Input latent sequence of shape (B, N, C).
             coords: Coordinate maps of shape (B, N, 2). If None, generated dynamically.
+            cond_emb: Optional joint conditioning embedding of shape (B, C).
+            h: Optional height dimension of the grid.
+            w: Optional width dimension of the grid.
+            kv_caches: Optional list of KVCache objects per layer.
 
         Returns:
             Latent tensor of shape (B, N, C) after processing.
         """
         batch_size, seq_len, dim = x.shape
 
+        if h is None or w is None:
+            grid_dim = int(seq_len**0.5)
+            h = w = grid_dim
+
         if coords is None:
             # Generate dummy 2D grid coordinates scaled to [-1, 1]
-            grid_dim = int(seq_len**0.5)
-            xs = torch.linspace(-1, 1, grid_dim, device=x.device, dtype=x.dtype)
-            ys = torch.linspace(-1, 1, grid_dim, device=x.device, dtype=x.dtype)
+            xs = torch.linspace(-1, 1, w, device=x.device, dtype=x.dtype)
+            ys = torch.linspace(-1, 1, h, device=x.device, dtype=x.dtype)
             grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
             coords = torch.stack([grid_x, grid_y], dim=-1)  # (H, W, 2)
             coords = coords.view(1, seq_len, 2).expand(batch_size, -1, -1)
 
         # Process through the stacked Jamba-2D blocks
-        for block in self.blocks:
-            x = block(x, coords)
+        for i, block in enumerate(self.blocks):
+            layer_cache = kv_caches[i] if kv_caches is not None else None
+
+            if self.training and getattr(self, "use_checkpoint", True):
+                from torch.utils.checkpoint import checkpoint
+
+                x = checkpoint(block, x, coords, cond_emb, h, w, layer_cache, use_reentrant=False)
+            else:
+                x = block(x, coords, cond_emb, h, w, layer_cache)
 
         # Final global bottleneck attention block
         x_norm = self.norm(x)
@@ -286,3 +360,129 @@ class Jamba2DBackbone(nn.Module):
         x = x + global_context
 
         return x
+
+
+class TimeStepEmbedding(nn.Module):
+    """Sinusoidal time-step embedding projected via MLP."""
+
+    def __init__(self, dim: int) -> None:
+        """Initializes the TimeStepEmbedding module.
+
+        Args:
+            dim: Dimension of embedding.
+        """
+        super().__init__()
+        self.dim = dim
+        self.mlp = nn.Sequential(
+            nn.Linear(dim, dim),
+            nn.SiLU(),
+            nn.Linear(dim, dim),
+        )
+
+    def forward(self, t: torch.Tensor) -> torch.Tensor:
+        """Forward pass projecting time steps to embeddings.
+
+        Args:
+            t: Time steps of shape (B,).
+
+        Returns:
+            Time step embeddings of shape (B, dim).
+        """
+        import math
+
+        half_dim = self.dim // 2
+        # frequency factor:
+        emb = math.log(10000) / (half_dim - 1)
+        emb = torch.exp(torch.arange(half_dim, device=t.device) * -emb)
+        emb = t.unsqueeze(1) * 1000.0 * emb.unsqueeze(0)
+        emb = torch.cat([torch.sin(emb), torch.cos(emb)], dim=-1)
+        if emb.shape[-1] < self.dim:
+            emb = nn.functional.pad(emb, (0, self.dim - emb.shape[-1]))
+        emb = emb.to(dtype=t.dtype)
+        return self.mlp(emb)
+
+
+class DualSpaceJambaFlow(nn.Module):
+    """Wrapper model class that embeds input latents, integrates time step and text conditioning, runs the Jamba-2D backbone, and projects back."""
+
+    def __init__(self, backbone: Jamba2DBackbone, latent_channels: int = 16) -> None:
+        """Initializes the wrapper.
+
+        Args:
+            backbone: The Jamba2DBackbone instance.
+            latent_channels: Dimensionality of latent channels.
+        """
+        super().__init__()
+        self.backbone = backbone
+        self.dim = backbone.dim
+        self.latent_channels = latent_channels
+
+        # Input projection: projects (B, latent_channels, H, W) to (B, H*W, dim)
+        self.input_proj = nn.Linear(latent_channels, self.dim)
+
+        # Time embedding
+        self.time_embed = TimeStepEmbedding(self.dim)
+
+        # Text conditioning embedding projection
+        # Input text embedding: (B, 77, 1024) -> project pooled text embedding to self.dim
+        self.text_proj = nn.Linear(1024, self.dim)
+
+        # Output projection: projects (B, H*W, dim) back to (B, latent_channels, H, W)
+        self.output_proj = nn.Linear(self.dim, latent_channels)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        t: torch.Tensor,
+        cond: torch.Tensor,
+        kv_caches: list[KVCache] | None = None,
+    ) -> torch.Tensor:
+        """Forward pass of the wrapper model.
+
+        Args:
+            x: Input latent tensor of shape (B, C_latent, H, W).
+            t: Time steps tensor of shape (B,).
+            cond: Conditioning tensor of shape (B, L, D_cond).
+            kv_caches: Optional list of KVCache objects per layer.
+
+        Returns:
+            Predicted velocity tensor of shape (B, C_latent, H, W).
+        """
+        # 1. Handle input shape: x must be (B, C, H, W)
+        if x.ndim != 4:
+            raise ValueError(f"DualSpaceJambaFlow expects 4D input (B, C, H, W), got {x.ndim}D")
+        b, c, h, w = x.shape
+        # Reshape: (B, C, H, W) -> (B, H*W, C)
+        x_flat = x.view(b, c, h * w).permute(0, 2, 1).contiguous()
+
+        # 2. Project input to model dimension
+        x_proj = self.input_proj(x_flat)  # (B, H*W, dim)
+
+        # 3. Compute conditioning embedding
+        # Time step embedding
+        time_emb = self.time_embed(t)  # (B, dim)
+        # Text embedding average pool and projection
+        text_pooled = cond.mean(dim=1)  # (B, D_cond)
+        text_emb = self.text_proj(text_pooled)  # (B, dim)
+        # Joint conditioning embedding
+        cond_emb = time_emb + text_emb  # (B, dim)
+
+        # 4. Generate coordinate maps
+        # Scale to [-1, 1]
+        xs = torch.linspace(-1, 1, w, device=x.device, dtype=x.dtype)
+        ys = torch.linspace(-1, 1, h, device=x.device, dtype=x.dtype)
+        grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
+        coords = torch.stack([grid_x, grid_y], dim=-1)  # (H, W, 2)
+        coords = coords.view(1, h * w, 2).expand(b, -1, -1)
+
+        # 5. Pass through backbone
+        backbone_out = self.backbone(
+            x_proj, coords=coords, cond_emb=cond_emb, h=h, w=w, kv_caches=kv_caches
+        )  # (B, H*W, dim)
+
+        # 6. Project back to latent channels and reshape
+        out_flat = self.output_proj(backbone_out)  # (B, H*W, C_latent)
+
+        out = out_flat.permute(0, 2, 1).contiguous().view(b, c, h, w)
+
+        return out
