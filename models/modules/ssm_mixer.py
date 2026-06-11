@@ -135,8 +135,14 @@ class Mamba2DMixer(nn.Module):
         mask = dA_cumsum.unsqueeze(3) - dA_cumsum.unsqueeze(
             2
         )  # (B, n_chunks, chunk_size_i, chunk_size_j, H)
-        mask = torch.exp(mask)
-        mask = torch.tril(mask)  # Causal masking
+
+        causal_mask = torch.tril(
+            torch.ones(chunk_size, chunk_size, device=mask.device, dtype=torch.bool)
+        )
+        causal_mask = causal_mask.view(1, 1, chunk_size, chunk_size, 1)
+        mask = torch.where(
+            causal_mask, torch.exp(mask), torch.tensor(0.0, device=mask.device, dtype=mask.dtype)
+        )
 
         # Intra-chunk computation
         dBx = dB_c.unsqueeze(-1) * x_c.unsqueeze(-2)  # (B, n_chunks, chunk_size, H, N, P)
