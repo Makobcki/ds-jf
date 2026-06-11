@@ -262,11 +262,13 @@ class Mamba2DMixer(nn.Module):
             Shifted grid of shape (B, C, H, W).
         """
         B, C, H, W = x.shape
-        shifted = torch.zeros_like(x)
-        for i in range(H):
-            shift = i if direction == "right" else -i
-            shifted[:, :, i] = torch.roll(x[:, :, i], shifts=shift, dims=-1)
-        return shifted
+        shifts = torch.arange(H, device=x.device).unsqueeze(-1)
+        if direction == "left":
+            shifts = -shifts
+
+        indices = (torch.arange(W, device=x.device) - shifts) % W
+        indices = indices.view(1, 1, H, W).expand(B, C, H, W)
+        return torch.gather(x, dim=-1, index=indices)
 
     def _unshift_grid(self, x: torch.Tensor, direction: str = "right") -> torch.Tensor:
         """Reverses the grid row shifting operation.
@@ -279,11 +281,13 @@ class Mamba2DMixer(nn.Module):
             Unshifted grid of shape (B, C, H, W).
         """
         B, C, H, W = x.shape
-        unshifted = torch.zeros_like(x)
-        for i in range(H):
-            shift = -i if direction == "right" else i
-            unshifted[:, :, i] = torch.roll(x[:, :, i], shifts=shift, dims=-1)
-        return unshifted
+        shifts = torch.arange(H, device=x.device).unsqueeze(-1)
+        if direction == "left":
+            shifts = -shifts
+
+        indices = (torch.arange(W, device=x.device) + shifts) % W
+        indices = indices.view(1, 1, H, W).expand(B, C, H, W)
+        return torch.gather(x, dim=-1, index=indices)
 
     def forward(
         self,
