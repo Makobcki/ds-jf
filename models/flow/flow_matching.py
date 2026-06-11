@@ -1,5 +1,8 @@
 """Continuous Flow Matching (CFM) implementation and ODE Solvers."""
 
+import contextlib
+from typing import Any
+
 import torch
 import torch.nn as nn
 
@@ -22,6 +25,7 @@ class ContinuousFlowMatching(nn.Module):
         x1: torch.Tensor,
         x0: torch.Tensor,
         cond: torch.Tensor | None = None,
+        **kwargs: Any,
     ) -> torch.Tensor:
         """Computes the Flow Matching loss.
 
@@ -30,6 +34,7 @@ class ContinuousFlowMatching(nn.Module):
             x1: Target data tensor (real image latents) of shape (B, C, H, W).
             x0: Noise tensor of shape (B, C, H, W).
             cond: Conditioning tensor of shape (B, ...).
+            kwargs: Additional arguments passed to the model.
 
         Returns:
             Mean squared error loss.
@@ -38,8 +43,8 @@ class ContinuousFlowMatching(nn.Module):
         # Sample random times t in [0, 1]
         t = torch.rand(batch_size, device=x1.device, dtype=x1.dtype)
 
-        # Warp t to shape (B, 1, 1, 1) for broadcasting
-        t_broadcast = t.view(batch_size, 1, 1, 1)
+        # Warp t for broadcasting to match x1 dimensions
+        t_broadcast = t.view(batch_size, *([1] * (x1.ndim - 1)))
 
         # Compute straight-line interpolation path xt
         xt = t_broadcast * x1 + (1 - (1 - self.sigma_min) * t_broadcast) * x0
@@ -48,7 +53,7 @@ class ContinuousFlowMatching(nn.Module):
         ut = x1 - (1 - self.sigma_min) * x0
 
         # Predict velocity fields vt
-        vt = model(xt, t, cond)
+        vt = model(xt, t, cond, **kwargs)
 
         # Compute Mean Squared Error (MSE) loss
         loss = nn.functional.mse_loss(vt, ut)
@@ -66,13 +71,13 @@ class EulerODESolver:
         """
         self.steps = steps
 
-    @torch.no_grad()
     def solve(
         self,
         model: nn.Module,
         x0: torch.Tensor,
         cond: torch.Tensor | None = None,
         reverse: bool = False,
+        **kwargs: Any,
     ) -> torch.Tensor:
         """Integrates vt from t=0 to t=1 (forward) or t=1 to t=0 (reverse).
 
@@ -81,6 +86,7 @@ class EulerODESolver:
             x0: Initial states (noise for generation, or image for inversion).
             cond: Conditioning vector.
             reverse: True for ODE inversion, False for generation.
+            kwargs: Additional arguments passed to the model.
 
         Returns:
             Final state after integration.
@@ -97,8 +103,14 @@ class EulerODESolver:
             t = t_seq[i]
             t_tensor = torch.full((x0.shape[0],), t, device=x0.device, dtype=x0.dtype)
 
+            if torch.compiler.is_compiling() or hasattr(
+                torch.compiler, "cudagraph_mark_step_begin"
+            ):
+                with contextlib.suppress(Exception):
+                    torch.compiler.cudagraph_mark_step_begin()
+
             # Predict velocity
-            vt = model(xt, t_tensor, cond)
+            vt = model(xt, t_tensor, cond, **kwargs)
 
             # Update step
             step_dir = -dt if reverse else dt
@@ -118,13 +130,13 @@ class HeunODESolver:
         """
         self.steps = steps
 
-    @torch.no_grad()
     def solve(
         self,
         model: nn.Module,
         x0: torch.Tensor,
         cond: torch.Tensor | None = None,
         reverse: bool = False,
+        **kwargs: Any,
     ) -> torch.Tensor:
         """Integrates vt using predictor-corrector Heun method.
 
@@ -133,6 +145,7 @@ class HeunODESolver:
             x0: Initial states.
             cond: Conditioning vector.
             reverse: True for ODE inversion, False for generation.
+            kwargs: Additional arguments passed to the model.
 
         Returns:
             Final state after integration.
@@ -152,12 +165,24 @@ class HeunODESolver:
             t_curr_tensor = torch.full((x0.shape[0],), t_curr, device=x0.device, dtype=x0.dtype)
             t_next_tensor = torch.full((x0.shape[0],), t_next, device=x0.device, dtype=x0.dtype)
 
+            if torch.compiler.is_compiling() or hasattr(
+                torch.compiler, "cudagraph_mark_step_begin"
+            ):
+                with contextlib.suppress(Exception):
+                    torch.compiler.cudagraph_mark_step_begin()
+
             # Predictor step
-            vt_curr = model(xt, t_curr_tensor, cond)
+            vt_curr = model(xt, t_curr_tensor, cond, **kwargs)
             x_pred = xt + step_dir * vt_curr
 
+            if torch.compiler.is_compiling() or hasattr(
+                torch.compiler, "cudagraph_mark_step_begin"
+            ):
+                with contextlib.suppress(Exception):
+                    torch.compiler.cudagraph_mark_step_begin()
+
             # Corrector step
-            vt_next = model(x_pred, t_next_tensor, cond)
+            vt_next = model(x_pred, t_next_tensor, cond, **kwargs)
             xt = xt + step_dir * 0.5 * (vt_curr + vt_next)
 
         return xt
