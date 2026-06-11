@@ -347,12 +347,13 @@ class Jamba2DBackbone(nn.Module):
         for i, block in enumerate(self.blocks):
             layer_cache = kv_caches[i] if kv_caches is not None else None
 
-            if self.training and getattr(self, "use_checkpoint", True):
+            # Disable checkpointing if kv_cache is used to prevent state mutation during recomputation
+            if self.training and getattr(self, "use_checkpoint", True) and layer_cache is None:
                 from torch.utils.checkpoint import checkpoint
 
-                x = checkpoint(block, x, coords, cond_emb, h, w, layer_cache, use_reentrant=False)
+                x = checkpoint(block, x, coords, cond_emb, h, w, use_reentrant=False)
             else:
-                x = block(x, coords, cond_emb, h, w, layer_cache)
+                x = block(x, coords, cond_emb, h, w, kv_cache=layer_cache)
 
         # Final global bottleneck attention block
         x_norm = self.norm(x)
