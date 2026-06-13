@@ -20,7 +20,7 @@ try:
     import transformer_engine.pytorch as te
 
     HAS_TE = True
-except ImportError:
+except (ImportError, RuntimeError):
     HAS_TE = False
 
 logger = logging.getLogger(__name__)

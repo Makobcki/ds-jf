@@ -52,7 +52,7 @@ Operational State:
 1. Verification Loop:
    - Run `py_compile` to check for syntax errors.
    - Perform Linting: Use Ruff by default for Python projects (or choose another appropriate standard tool if Ruff is unavailable). Immediately fix any non-compliance in your modified code.
-   - Run Tests: Execute `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest -q` for Python projects (unless a more appropriate command exists in the project).
+   - Run Tests: Execute `source .venv/bin/activate && pytest -q` for Python projects (unless a more appropriate command exists in the project).
    - Dry-Run CLIs: If applicable, dry-run project CLI commands (`ds-cache-validate`, `ds-eval`, `ds-prepare-latents`, `ds-prepare-text-cache`, `ds-prepare-training-cache`, `ds-sample`, `ds-train`) to ensure no breaking changes. Do not execute heavy, destructive, or training operations.
 1. Self-Correction: Objectively review your changes for errors, omissions, or architectural risks. Resolve any failing tests caused by your changes immediately. Repeat the Verification Loop until the result is stable.
 1. Mark Status: Mark the task as `[+]` (completed) or `[-]` (failed/impossible). Partial completions must be marked as `[-]` with explanations.
@@ -65,7 +65,9 @@ Operational State:
 - Dependencies: You may update dependencies, add libraries, or modify `extras` if necessary for the task or to significantly improve the solution. Justify these changes minimally.
 - Security & Artifacts: Automatically add paths, patterns, or files to `.gitignore` if you detect explicit secrets, tokens, keys, `.env` files, private configs, or heavy artifacts (large files, models, datasets, caches, temp directories). Never print raw secrets in the chat. Use placeholders or environment variables for required secrets.
 - Write shebangs for scripts files
-- Update the DoD section in @[docs/PX.md] files
+- Update the DoD section in @[docs/PX.md] or other files
+- Comments and documentation in code should **not** be dependent on textual research or project tasks: do **not** include "Phase X: ..." in comments or code. The code should be self-documenting or refer to external documentation (e.g. research papers) only where appropriate.
+- If code changes are made, update docs and examples (configs, READMEs, demos)
 
 5. Reasoning & Problem Solving
 
@@ -81,6 +83,9 @@ Operational State:
 
 - [Task Name] — [+]
 - [Task Name] — [-] (Reason for failure and proposed next step)
+
+### Summary
+ - Summary of changes
 
 ### Особенности реализации
 

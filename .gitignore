@@ -47,3 +47,10 @@ samples/
 *.pth
 *.bin
 *.onnx
+
+# Checkpoints
+checkpoints/
+
+# Latent and text cache
+data/cache/
+

@@ -144,28 +144,30 @@ class Mamba2DMixer(nn.Module):
             causal_mask, torch.exp(mask), torch.tensor(0.0, device=mask.device, dtype=mask.dtype)
         )
 
-        # Intra-chunk computation
-        dBx = dB_c.unsqueeze(-1) * x_c.unsqueeze(-2)  # (B, n_chunks, chunk_size, H, N, P)
-        h_intra = torch.einsum("bclmh,bcmhnp->bclhnp", mask, dBx)
-        Y_intra = torch.einsum("bclhn,bclhnp->bclhp", C_c, h_intra)
-
-        # Inter-chunk recurrence
         chunk_decay = torch.exp(dA_cumsum[:, :, -1, :])  # (B, n_chunks, H)
         state = torch.zeros(
             batch_size, n_heads, state_dim, head_dim, device=x.device, dtype=x.dtype
         )
-        Y_inter = torch.zeros_like(Y_intra)
+        
+        Y_out = torch.zeros(
+            batch_size, n_chunks, chunk_size, n_heads, head_dim, device=x.device, dtype=x.dtype
+        )
 
         for i in range(n_chunks):
-            pos_decay = torch.exp(dA_cumsum[:, i, :, :])  # (B, chunk_size, H)
-            current_states = state.unsqueeze(1) * pos_decay.unsqueeze(-1).unsqueeze(
-                -1
-            )  # (B, chunk_size, H, N, P)
-            Y_inter[:, i] = torch.einsum("blhn,blhnp->blhp", C_c[:, i], current_states)
-            state = state * chunk_decay[:, i].unsqueeze(-1).unsqueeze(-1) + h_intra[:, i, -1]
+            # Intra-chunk for chunk i
+            dBx_i = dB_c[:, i].unsqueeze(-1) * x_c[:, i].unsqueeze(-2)  # (B, chunk_size, H, N, P)
+            h_intra_i = torch.einsum("blmh,bmhnp->blhnp", mask[:, i], dBx_i)
+            Y_intra_i = torch.einsum("blhn,blhnp->blhp", C_c[:, i], h_intra_i)
 
-        Y = Y_intra + Y_inter
-        Y = Y.view(batch_size, padded_len, n_heads, head_dim)
+            # Inter-chunk for chunk i
+            pos_decay = torch.exp(dA_cumsum[:, i, :, :])  # (B, chunk_size, H)
+            current_states = state.unsqueeze(1) * pos_decay.unsqueeze(-1).unsqueeze(-1)  # (B, chunk_size, H, N, P)
+            Y_inter_i = torch.einsum("blhn,blhnp->blhp", C_c[:, i], current_states)
+            
+            Y_out[:, i] = Y_intra_i + Y_inter_i
+            state = state * chunk_decay[:, i].unsqueeze(-1).unsqueeze(-1) + h_intra_i[:, -1]
+
+        Y = Y_out.view(batch_size, padded_len, n_heads, head_dim)
         if pad_len > 0:
             Y = Y[:, :seq_len]
 

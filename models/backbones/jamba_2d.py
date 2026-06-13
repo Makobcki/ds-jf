@@ -247,8 +247,6 @@ class Jamba2DBlock(nn.Module):
             scale_a,
             shift_a,
             torch.ones_like(scale_a),
-            weight=self.local_attn.in_proj.weight,
-            bias=self.local_attn.in_proj.bias,
         )
         # Segment into blocks with optional shift
         blocks, h_padded, w_padded = self._block_segment(x_attn_in, h, w)
@@ -312,7 +310,7 @@ class Jamba2DBlock(nn.Module):
 
         # Execute self-attention inside blocks
         blocks_attn = self.local_attn(
-            blocks, kv_cache=kv_cache, pre_projected=True, attn_mask=attn_mask
+            blocks, kv_cache=kv_cache, pre_projected=False, attn_mask=attn_mask
         )
         # Reassemble to full sequence
         assembled_attn = self._block_assemble(blocks_attn, batch_size, h_padded, w_padded, h, w)

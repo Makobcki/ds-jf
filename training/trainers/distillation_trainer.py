@@ -1,114 +1,304 @@
 """Trainer class for adversarial distillation and reward tuning of few-step flow models."""
 
+from __future__ import annotations
+
+from typing import Any
+
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
+from training.logger import setup_logger
 from training.losses.adversarial import PatchDiscriminatorLoss
 from training.losses.reward import RewardLoss
 
+logger = setup_logger("DistillationTrainer")
+
 
 class DistillationTrainer:
-    """Trainer handling few-step adversarial distillation and preference reward fine-tuning."""
+    """Trainer handling few-step adversarial distillation and preference reward fine-tuning.
+
+    Supports pipeline mode (using DSJFPipeline) and legacy mode.
+    Includes gradient accumulation and periodic logging.
+    """
 
     def __init__(
         self,
-        student_model: nn.Module,
-        teacher_model: nn.Module,
-        discriminator: nn.Module,
-        dataloader: DataLoader,
-        optimizer_g: torch.optim.Optimizer,
-        optimizer_d: torch.optim.Optimizer,
-        perceptual_loss_fn: nn.Module,
-        adversarial_loss_fn: PatchDiscriminatorLoss,
+        student_model: nn.Module | None = None,
+        teacher_model: nn.Module | None = None,
+        discriminator: nn.Module | None = None,
+        dataloader: DataLoader | None = None,
+        optimizer_g: torch.optim.Optimizer | None = None,
+        optimizer_d: torch.optim.Optimizer | None = None,
+        perceptual_loss_fn: nn.Module | None = None,
+        adversarial_loss_fn: PatchDiscriminatorLoss | None = None,
         reward_loss_fn: RewardLoss | None = None,
+        solver: Any | None = None,
+        grad_clip: float | None = None,
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
+        adversarial_weight: float = 0.1,
+        perceptual_weight: float = 0.5,
+        mse_weight: float = 1.0,
+        reward_weight: float = 0.05,
+        lr_scheduler: Any | None = None,
+        student_pipeline: Any | None = None,
+        teacher_pipeline: Any | None = None,
+        gradient_accumulation_steps: int = 1,
+        log_interval: int = 10,
     ) -> None:
-        """Initializes the DistillationTrainer.
+        """Initializes the DistillationTrainer."""
+        self.student_pipeline = student_pipeline
+        self.teacher_pipeline = teacher_pipeline
 
-        Args:
-            student_model: Few-step student model (target 4-8 steps).
-            teacher_model: Pretrained teacher flow matching model (e.g. 50 steps).
-            discriminator: Patch discriminator for adversarial training.
-            dataloader: DataLoader with training latents.
-            optimizer_g: Optimizer for generator (student model).
-            optimizer_d: Optimizer for patch discriminator.
-            perceptual_loss_fn: Perceptual loss module (VGG/CLIP).
-            adversarial_loss_fn: Hinge/Wasserstein patch GAN loss.
-            reward_loss_fn: Human-preference reward tuning loss module (ImageReward/HPSv2).
-            device: Training device.
-        """
-        self.student = student_model
-        self.teacher = teacher_model
+        self.student = student_pipeline if student_pipeline is not None else student_model
+        self.teacher = teacher_pipeline if teacher_pipeline is not None else teacher_model
+
+        if self.student is None or self.teacher is None:
+            raise ValueError("Both student and teacher models/pipelines must be provided.")
+
         self.discriminator = discriminator
+        if self.discriminator is None:
+            raise ValueError("Discriminator is required for distillation.")
+
         self.dataloader = dataloader
         self.optimizer_g = optimizer_g
         self.optimizer_d = optimizer_d
+
+        if self.dataloader is None or self.optimizer_g is None or self.optimizer_d is None:
+            raise ValueError("DataLoader and Optimizers are required.")
+
         self.perceptual_loss = perceptual_loss_fn
         self.adv_loss = adversarial_loss_fn
         self.reward_loss = reward_loss_fn
+        self.grad_clip = grad_clip
         self.device = device
+        self.adversarial_weight = adversarial_weight
+        self.perceptual_weight = perceptual_weight
+        self.mse_weight = mse_weight
+        self.reward_weight = reward_weight
+        self.lr_scheduler = lr_scheduler
 
-        self.student.to(device)
-        self.teacher.to(device)
-        self.discriminator.to(device)
+        self.gradient_accumulation_steps = max(1, gradient_accumulation_steps)
+        self.log_interval = log_interval
+        self.global_step = 0
 
-    def train_step(self, batch: dict) -> dict:
-        """Executes a single step of adversarial distillation and reward tuning.
+        if solver is None:
+            from models.flow.flow_matching import HeunODESolver
 
-        Args:
-            batch: Data batch dict.
+            self.solver = HeunODESolver(steps=4)
+        else:
+            self.solver = solver
+
+        import os
+
+        import torch.distributed as dist
+
+        if dist.is_initialized():
+            from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
+
+            local_rank = int(os.environ.get("LOCAL_RANK", 0))
+            if torch.cuda.is_available():
+                torch.cuda.set_device(local_rank)
+                self.student = self.student.to(f"cuda:{local_rank}")
+                self.discriminator = self.discriminator.to(f"cuda:{local_rank}")
+                if self.teacher is not None:
+                    self.teacher = self.teacher.to(f"cuda:{local_rank}")
+            if self.student.__class__.__name__ != "FullyShardedDataParallel":
+                self.student = FSDP(self.student)
+                if optimizer_g is not None:
+                    optimizer_g = optimizer_g.__class__(
+                        self.student.parameters(), **optimizer_g.defaults
+                    )
+                    if lr_scheduler is not None:
+                        lr_scheduler.optimizer = optimizer_g
+            if self.discriminator.__class__.__name__ != "FullyShardedDataParallel":
+                self.discriminator = FSDP(self.discriminator)
+                if optimizer_d is not None:
+                    optimizer_d = optimizer_d.__class__(
+                        self.discriminator.parameters(), **optimizer_d.defaults
+                    )
+            # Reassign optimizers
+            self.optimizer_g = optimizer_g
+            self.optimizer_d = optimizer_d
+        else:
+            self.student.to(device)
+            self.teacher.to(device)
+            self.discriminator.to(device)
+
+    def _is_pipeline_mode(self) -> bool:
+        return self.student_pipeline is not None
+
+    def _get_student_backbone(self) -> nn.Module:
+        if self._is_pipeline_mode():
+            return self.student_pipeline.backbone
+        return self.student
+
+    def _get_teacher_backbone(self) -> nn.Module:
+        if self.teacher_pipeline is not None:
+            return self.teacher_pipeline.backbone
+        return self.teacher
+
+    def _compute_step_losses(
+        self,
+        batch: dict[str, Any],
+        model_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, float]]:
+        """Computes generator and discriminator losses for a single micro-batch.
 
         Returns:
-            Dict containing losses for generator and discriminator.
+            Tuple of (d_loss, g_loss, metrics_dict).
         """
-        # x1: target real latents, cond: text embeds
-        x1 = batch["latents"].to(self.device)
-        cond = batch["text_embeddings"].to(self.device)
+        if self._is_pipeline_mode():
+            images_or_latents = batch.get("images", batch.get("latents"))
+            if images_or_latents is None:
+                raise KeyError("Batch must contain 'images' or 'latents' key.")
 
-        # 1. Update Discriminator
-        self.optimizer_d.zero_grad()
+            x = images_or_latents.to(self.device, dtype=model_dtype)
+            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype)
+
+            with torch.no_grad():
+                enc_out = self.student_pipeline.encode(x)
+                x1 = enc_out["spatial_features"]
+        else:
+            x1 = batch["latents"].to(self.device, dtype=model_dtype)
+            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype)
+
+        student_backbone = self._get_student_backbone()
+        # teacher_backbone = self._get_teacher_backbone()
+
         # Teacher's trajectory (50-steps simulation or cached teacher output)
         with torch.no_grad():
-            real_outputs = x1  # Simulating teacher/real outputs
+            real_outputs = x1  # Simulating teacher/real outputs (in practice could run teacher ODE)
 
-        # Student's trajectory (4-steps solver output)
-        # In actual code, we run a solver using the student model:
-        # student_outputs = self.solver.solve(self.student, noise, cond)
+        # Student's trajectory (differentiable solver output)
         noise = torch.randn_like(x1)
-        student_outputs = self.student(noise, torch.zeros(x1.shape[0], device=self.device), cond)
+        student_outputs = self.solver.solve(student_backbone, noise, cond)
 
-        # Compute Discriminator Loss
-        d_loss = self.adv_loss.compute_d_loss(self.discriminator, real_outputs, student_outputs)
-        d_loss.backward()
-        self.optimizer_d.step()
+        # 1. Discriminator Loss
+        d_loss = self.adv_loss.compute_d_loss(
+            self.discriminator, real_outputs, student_outputs.detach()
+        )
 
-        # 2. Update Student (Generator)
-        self.optimizer_g.zero_grad()
-
-        # Adversarial loss (tries to make student look real)
+        # 2. Generator Loss
         g_adv_loss = self.adv_loss.compute_g_loss(self.discriminator, student_outputs)
-
-        # Perceptual feature matching loss
         p_loss = self.perceptual_loss(student_outputs, real_outputs)
-
-        # Flow MSE matching (to ground truth trajectory)
         mse_loss = nn.functional.mse_loss(student_outputs, real_outputs)
 
-        # Dynamic reward fine-tuning loss if enabled
         r_loss = torch.tensor(0.0, device=self.device)
         if self.reward_loss is not None:
             r_loss = self.reward_loss(student_outputs, cond)
 
-        # Combined loss
-        total_g_loss = mse_loss + 0.1 * g_adv_loss + 0.5 * p_loss + 0.05 * r_loss
-        total_g_loss.backward()
-        self.optimizer_g.step()
+        total_g_loss = (
+            self.mse_weight * mse_loss
+            + self.adversarial_weight * g_adv_loss
+            + self.perceptual_weight * p_loss
+            + self.reward_weight * r_loss
+        )
 
-        return {
+        metrics = {
             "d_loss": d_loss.item(),
             "g_loss": total_g_loss.item(),
             "g_adv_loss": g_adv_loss.item(),
             "perceptual_loss": p_loss.item(),
             "reward_loss": r_loss.item(),
         }
+
+        return d_loss, total_g_loss, metrics
+
+    def train_epoch(self, epoch: int = 0) -> dict[str, float]:
+        """Trains the models for one epoch.
+
+        Args:
+            epoch: Current epoch index (used for distributed sampler).
+
+        Returns:
+            Dictionary with average losses for the epoch.
+        """
+        if hasattr(self.dataloader, "sampler") and hasattr(self.dataloader.sampler, "set_epoch"):
+            self.dataloader.sampler.set_epoch(epoch)
+
+        self.student.train()
+        self.discriminator.train()
+
+        total_g_loss = 0.0
+        total_d_loss = 0.0
+        num_batches = 0
+
+        accum_g_loss = 0.0
+        accum_d_loss = 0.0
+
+        model_dtype = next(self.student.parameters()).dtype
+
+        self.optimizer_g.zero_grad()
+        self.optimizer_d.zero_grad()
+
+        for step_idx, batch in enumerate(self.dataloader):
+            d_loss, g_loss, metrics = self._compute_step_losses(batch, model_dtype)
+
+            # Scale losses for accumulation
+            d_loss = d_loss / self.gradient_accumulation_steps
+            g_loss = g_loss / self.gradient_accumulation_steps
+
+            # We backward D first, then G
+            d_loss.backward()
+            g_loss.backward()
+
+            accum_d_loss += metrics["d_loss"]
+            accum_g_loss += metrics["g_loss"]
+
+            if (step_idx + 1) % self.gradient_accumulation_steps == 0:
+                if self.grad_clip is not None:
+                    torch.nn.utils.clip_grad_norm_(self.discriminator.parameters(), self.grad_clip)
+                    torch.nn.utils.clip_grad_norm_(self.student.parameters(), self.grad_clip)
+
+                self.optimizer_d.step()
+                self.optimizer_g.step()
+
+                self.optimizer_d.zero_grad()
+                self.optimizer_g.zero_grad()
+
+                if self.lr_scheduler is not None:
+                    self.lr_scheduler.step()
+
+                self.global_step += 1
+
+                if self.global_step % self.log_interval == 0:
+                    avg_g = accum_g_loss / self.gradient_accumulation_steps
+                    avg_d = accum_d_loss / self.gradient_accumulation_steps
+                    logger.info(
+                        "Step %d | g_loss=%.4f | d_loss=%.4f | lr=%.2e",
+                        self.global_step,
+                        avg_g,
+                        avg_d,
+                        self.optimizer_g.param_groups[0]["lr"],
+                    )
+
+                total_g_loss += accum_g_loss
+                total_d_loss += accum_d_loss
+                accum_g_loss = 0.0
+                accum_d_loss = 0.0
+                num_batches += 1
+
+        # Handle remaining accumulated gradients
+        remaining = len(self.dataloader) % self.gradient_accumulation_steps
+        if remaining != 0:
+            if self.grad_clip is not None:
+                torch.nn.utils.clip_grad_norm_(self.discriminator.parameters(), self.grad_clip)
+                torch.nn.utils.clip_grad_norm_(self.student.parameters(), self.grad_clip)
+            self.optimizer_d.step()
+            self.optimizer_g.step()
+            self.optimizer_d.zero_grad()
+            self.optimizer_g.zero_grad()
+            if self.lr_scheduler is not None:
+                self.lr_scheduler.step()
+
+            self.global_step += 1
+            total_g_loss += accum_g_loss
+            total_d_loss += accum_d_loss
+            num_batches += 1
+
+        avg_metrics = {
+            "g_loss": total_g_loss / max(1, num_batches * self.gradient_accumulation_steps),
+            "d_loss": total_d_loss / max(1, num_batches * self.gradient_accumulation_steps),
+        }
+        return avg_metrics

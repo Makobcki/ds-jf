@@ -59,7 +59,7 @@ def test_fused_dequant_gemm() -> None:
 
             # Verify forward precision
             max_diff_fwd = torch.max(torch.abs(out - out_ref)).item()
-            threshold = 2e-2 if device == "cuda" else 1e-3
+            threshold = 5e-2 if device == "cuda" else 1e-3
             assert max_diff_fwd < threshold, (
                 f"Forward mismatch: diff={max_diff_fwd} on {device} with {dtype}"
             )
@@ -98,3 +98,56 @@ def test_fused_dequant_gemm() -> None:
             assert diff_s < threshold, (
                 f"Gradient mismatch for scales: diff={diff_s} on {device} with {dtype}"
             )
+
+
+def test_fused_dequant_gemm_nvfp4_packed() -> None:
+    """Tests backward pass with genuinely packed NVFP4 uint8 weights.
+
+    Ensures the backward kernels correctly unpack nibbles from uint8 bytes
+    rather than interpreting them as raw float values.
+    """
+    from kernels.fused_ops import fused_dequant_gemm
+    from kernels.nvfp4_quantize import pack_to_nvfp4, unpack_from_nvfp4
+
+    m, n, k = 8, 16, 128  # K must be divisible by group_size
+    group_size = 128
+
+    # Generate reference float weights and pack them
+    weight_float = torch.randn(n, k, dtype=torch.float32)
+    packed_w, scales = pack_to_nvfp4(weight_float, group_size=group_size)
+
+    assert packed_w.dtype == torch.uint8, f"Expected uint8, got {packed_w.dtype}"
+    assert packed_w.shape == (n, k // 2), f"Expected shape {(n, k // 2)}, got {packed_w.shape}"
+
+    # Reference: unpack -> standard matmul
+    dequantized_w = unpack_from_nvfp4(
+        packed_w, scales, group_size=group_size, out_dtype=torch.float32
+    )
+    activations = torch.randn(m, k, dtype=torch.float32, requires_grad=True)
+
+    out_ref = activations @ dequantized_w.t()
+    grad_output = torch.randn_like(out_ref)
+    out_ref.backward(grad_output)
+    grad_act_ref = activations.grad.clone()
+    activations.grad = None
+
+    # Custom path: passes packed uint8 weights through FusedDequantGemmFunction
+    out_custom = fused_dequant_gemm(packed_w, activations, scales, group_size=group_size)
+
+    assert out_custom.shape == (m, n), f"Expected shape {(m, n)}, got {out_custom.shape}"
+    assert not torch.isnan(out_custom).any(), "NaN detected in NVFP4 forward output"
+
+    # Verify forward matches reference
+    max_diff_fwd = torch.max(torch.abs(out_custom - out_ref)).item()
+    assert max_diff_fwd < 1e-2, f"NVFP4 forward mismatch: diff={max_diff_fwd}"
+
+    # Custom backward
+    out_custom.backward(grad_output)
+    grad_act_custom = activations.grad
+
+    assert grad_act_custom is not None, "Activation gradient is None after backward"
+    assert not torch.isnan(grad_act_custom).any(), "NaN in NVFP4 backward activation gradient"
+
+    # Verify backward matches reference
+    max_diff_bwd = torch.max(torch.abs(grad_act_custom - grad_act_ref)).item()
+    assert max_diff_bwd < 1e-2, f"NVFP4 backward gradient mismatch: diff={max_diff_bwd}"

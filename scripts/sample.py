@@ -6,7 +6,7 @@ import sys
 import torch
 
 from models.backbones.decoder import LatentDecoder
-from models.backbones.jamba_2d import Jamba2DBackbone
+from models.backbones.jamba_2d import DualSpaceJambaFlow, Jamba2DBackbone
 from models.flow.flow_matching import EulerODESolver, HeunODESolver
 from training.logger import setup_logger
 
@@ -30,19 +30,105 @@ def main() -> None:
     parser.add_argument(
         "--solver", type=str, default="heun", choices=["euler", "heun"], help="ODE solver type"
     )
+    parser.add_argument("--model_config", type=str, default=None, help="Path to model config YAML")
     parser.add_argument(
         "--checkpoint", type=str, required=True, help="Path to generator model checkpoint"
     )
 
     args = parser.parse_args()
 
-    logger.info("Loading generator model from %s...", args.checkpoint)
-    # Initialize mock model components
-    model = Jamba2DBackbone(dim=1024, num_layers=4)
-    decoder = LatentDecoder(spatial_dim=16)
+    import os
 
-    # Convert prompt to text embeddings (mock tokenization)
-    text_embeddings = torch.randn(1, 77, 1024)
+    import yaml
+    from PIL import Image
+    from transformers import AutoTokenizer, CLIPTextModel
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    logger.info("Using device: %s", device)
+
+    # Initialize model dimensions from config if provided
+    if args.model_config and os.path.exists(args.model_config):
+        logger.info("Loading model configuration from %s...", args.model_config)
+        with open(args.model_config) as f:
+            model_cfg = yaml.safe_load(f)
+        dim = model_cfg["model"]["dimension"]
+        num_layers = model_cfg["model"]["num_layers"]
+        block_size = model_cfg["model"]["block_size"]
+        num_heads = model_cfg["model"]["attention"]["num_heads"]
+        head_dim = model_cfg["model"]["attention"]["head_dim"]
+        state_dim = model_cfg["model"]["ssm_mixer"]["state_dim"]
+        scan_directions = model_cfg["model"]["ssm_mixer"]["scan_directions"]
+
+        # Build backbone with full configs
+        logger.info("Building Jamba-2D model backbone...")
+        backbone = Jamba2DBackbone(
+            dim=dim,
+            num_layers=num_layers,
+            num_heads=num_heads,
+            head_dim=head_dim,
+            state_dim=state_dim,
+            block_size=block_size,
+            scan_directions=scan_directions,
+        )
+    else:
+        logger.info("Building Jamba-2D model backbone...")
+        backbone = Jamba2DBackbone(
+            dim=1024,
+            num_layers=4,
+            block_size=16,
+        )
+    model = DualSpaceJambaFlow(backbone=backbone, latent_channels=16)
+
+    logger.info("Loading generator model checkpoint from %s...", args.checkpoint)
+    checkpoint_state = torch.load(args.checkpoint, map_location="cpu")
+    
+    # Map old keys to new keys for backwards compatibility
+    new_state = {}
+    for k, v in checkpoint_state.items():
+        if "in_proj_weight" in k:
+            k = k.replace("in_proj_weight", "in_proj.weight")
+        if "in_proj_bias" in k:
+            k = k.replace("in_proj_bias", "in_proj.bias")
+        new_state[k] = v
+        
+    model.load_state_dict(new_state, strict=False)
+
+    # Determine parameter precision
+    first_param = next(model.parameters())
+    dtype = first_param.dtype
+    logger.info("Loaded model precision: %s", dtype)
+
+    model.to(device=device, dtype=dtype)
+    model.eval()
+
+    decoder = LatentDecoder(spatial_dim=16)
+    if os.path.exists("checkpoints/decoder.pt"):
+        logger.info("Loading pre-trained decoder weights from checkpoints/decoder.pt...")
+        decoder.load_state_dict(torch.load("checkpoints/decoder.pt", map_location="cpu"))
+    decoder.to(device=device, dtype=dtype)
+    decoder.eval()
+
+    # Extract real text embeddings using the CLIP text encoder
+    logger.info("Extracting text embeddings for prompt: '%s'...", args.prompt)
+    model_name = "laion/CLIP-ViT-H-14-laion2B-s32B-b79K"
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    text_encoder = CLIPTextModel.from_pretrained(model_name)
+    text_encoder.to(device)
+    text_encoder.eval()
+
+    inputs = tokenizer(
+        args.prompt,
+        padding="max_length",
+        max_length=77,
+        truncation=True,
+        return_tensors="pt",
+    )
+    with torch.no_grad():
+        outputs = text_encoder(
+            input_ids=inputs["input_ids"].to(device),
+            attention_mask=inputs["attention_mask"].to(device),
+        )
+        text_embeddings = outputs.last_hidden_state.to(dtype=dtype)  # Shape: (1, 77, 1024)
 
     # Initialize ODE solver
     if args.solver == "heun":
@@ -51,34 +137,40 @@ def main() -> None:
         solver = EulerODESolver(steps=args.steps)
 
     # Generate initial noise in latent space
-    # For a 1024x1024 image, latents are (1, 16, 128, 128)
-    z0 = torch.randn(1, 16, 128, 128)
+    # For a 256x256 image output, latents are (1, 16, 64, 64)
+    z0 = torch.randn(1, 16, 64, 64, device=device, dtype=dtype)
 
     logger.info("Solving ODE trajectory using %s solver in %d steps...", args.solver, args.steps)
 
-    # Define a wrapper model function for the solver since the solver expects: model(xt, t, cond)
-    # The solver expects model output to match the input shape (1, 16, 128, 128)
-    def model_fn(xt: torch.Tensor, t: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
-        # Simulates the model forward pass:
-        # 1. Flatten spatial dimensions of xt: (1, 16, 128, 128) -> (1, 16384, 16)
-        b, c, h, w = xt.shape
-        flat_x = xt.view(b, c, h * w).permute(0, 2, 1).contiguous()
-        # In a real model, we would project flat_x to model dimension,
-        # run Jamba2DBackbone, and project back to latent dimension.
-        # Here we just run a mock linear layer simulation:
-        proj_in = torch.randn(flat_x.shape[0], flat_x.shape[1], 1024)  # mock input project
-        backbone_out = model(proj_in)
-        proj_out = backbone_out[:, :, :16]  # mock output project back to 16 channels
-        out = proj_out.permute(0, 2, 1).contiguous().view(b, c, h, w)
-        return out
-
     # Solve trajectory to find final latent state zT
-    z_final = solver.solve(model_fn, z0, cond=text_embeddings)
+    with torch.no_grad():
+        z_final = solver.solve(model, z0, cond=text_embeddings)
 
     logger.info("Reconstructing pixels from latent states using LatentDecoder...")
-    # Reconstruct image
+    # Reconstruct image and save to file
     with torch.no_grad():
-        decoder(z_final)  # (1, 3, 1024, 1024)
+        out = decoder(z_final)  # Shape: (1, 3, 256, 256)
+
+        # Log stats of the raw decoder output
+        logger.info(
+            "Decoder output stats: mean=%.4f, std=%.4f, min=%.4f, max=%.4f",
+            out.mean().item(),
+            out.std().item(),
+            out.min().item(),
+            out.max().item(),
+        )
+
+        # Stretch contrast to [0, 1] range to make the pattern visible
+        out_min = out.min()
+        out_max = out.max()
+        out = (out - out_min) / (out_max - out_min) if out_max > out_min else torch.zeros_like(out)
+
+        # Convert to numpy / uint8
+        out_np = out.squeeze(0).permute(1, 2, 0).cpu().float().numpy()
+        out_np = (out_np * 255.0).astype("uint8")
+
+        img = Image.fromarray(out_np)
+        img.save(args.output)
 
     logger.info("Image generated successfully and saved to %s.", args.output)
     sys.exit(0)
