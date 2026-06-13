@@ -51,10 +51,10 @@ def test_attention_shape_mismatches() -> None:
     out_medium = attn(x_medium)
     assert out_medium.shape == x_medium.shape
 
-    # 3. seq_len > max_seq_len (causes RuntimeError since matrix multiplication dimensions mismatch)
+    # 3. seq_len > max_seq_len (dynamically interpolated, no shape mismatch error)
     x_large = torch.randn(1, 4097, dim)
-    with pytest.raises(RuntimeError):
-        attn(x_large)
+    out_large = attn(x_large)
+    assert out_large.shape == x_large.shape
 
 
 def test_controller_shape_mismatches() -> None:
@@ -117,9 +117,19 @@ def test_jamba_2d_shape_mismatches() -> None:
     out = block(x_good, coords_good)
     assert out.shape == x_good.shape
 
+    # Let's test with non-square sequence lengths (e.g. 32, which is 4x8) by passing h and w explicitly
+    x_nonsquare = torch.randn(2, 32, 32)
+    coords_nonsquare = torch.randn(2, 32, 2)
+    out_nonsquare = block(x_nonsquare, coords_nonsquare, h=4, w=8)
+    assert out_nonsquare.shape == x_nonsquare.shape
+
     # Let's test Jamba2DBackbone with mismatched sequence lengths
     backbone = Jamba2DBackbone(
         dim=32, num_layers=1, num_heads=2, head_dim=16, state_dim=8, block_size=4
     )
     out_bb = backbone(x_good)  # Coords generated dynamically inside
     assert out_bb.shape == x_good.shape
+
+    # Let's test Jamba2DBackbone with non-square sequence lengths and dynamic coords generation
+    out_bb_nonsquare = backbone(x_nonsquare, h=4, w=8)
+    assert out_bb_nonsquare.shape == x_nonsquare.shape

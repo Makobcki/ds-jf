@@ -69,13 +69,13 @@ class CrossAttention(nn.Module):
         # Project Q from image, KV from text
         q = self.q_proj(x).view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
         kv = self.kv_proj(context).view(batch_size, ctx_len, 2, h, self.head_dim)
-        
+
         k, v = kv.unbind(dim=2)
         k = k.transpose(1, 2)
         v = v.transpose(1, 2)
 
         dropout_p = self.dropout if self.training else 0.0
-        
+
         out = F.scaled_dot_product_attention(
             q,
             k,
@@ -87,6 +87,7 @@ class CrossAttention(nn.Module):
 
         out = out.transpose(1, 2).contiguous().view(batch_size, seq_len, self.inner_dim)
         return self.out_proj(out)
+
 
 class FlashDenseAttention(nn.Module):
     """Dense self-attention using PyTorch's Scaled Dot-Product Attention (SDPA).
@@ -256,9 +257,24 @@ class SparseGlobalAttention(nn.Module):
         k_trans = k.view(batch_size, seq_len, h, self.head_dim).permute(0, 2, 3, 1)
         v_trans = v.view(batch_size, seq_len, h, self.head_dim).permute(0, 2, 3, 1)
 
-        # Adapt projection matrix to actual sequence length if it is smaller than max_seq_len
-        e_proj = self.e_proj[:, :seq_len]  # (K, N)
-        f_proj = self.f_proj[:, :seq_len]  # (K, N)
+        # Adapt projection matrix to actual sequence length
+        if seq_len <= self.max_seq_len:
+            e_proj = self.e_proj[:, :seq_len]  # (K, N)
+            f_proj = self.f_proj[:, :seq_len]  # (K, N)
+        else:
+            # Interpolate the sequence dimension to seq_len
+            e_proj = F.interpolate(
+                self.e_proj.unsqueeze(0),
+                size=seq_len,
+                mode="linear",
+                align_corners=False,
+            ).squeeze(0)
+            f_proj = F.interpolate(
+                self.f_proj.unsqueeze(0),
+                size=seq_len,
+                mode="linear",
+                align_corners=False,
+            ).squeeze(0)
 
         # Project sequence dimension of K and V
         # (B, h, d, N) @ (N, K) -> (B, h, d, K) -> permute to (B, h, K, d)
