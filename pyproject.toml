@@ -20,11 +20,15 @@ dependencies = [
     "transformers",
     "accelerate",
     "huggingface-hub",
+    "torchvision",
+    "webdataset",
+    "google-antigravity>=0.1.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.2.0",
+    "pytest-asyncio",
     "ruff",
     "pre-commit",
 ]
@@ -41,8 +45,11 @@ all = [
     "accelerate",
     "huggingface-hub",
     "pytest>=8.2.0",
+    "pytest-asyncio",
     "ruff",
     "pre-commit",
+    "transformer-engine",
+    "webdataset",
 ]
 
 [project.scripts]

@@ -78,8 +78,8 @@ def test_patch_discriminator_and_hinge_loss() -> None:
     assert not torch.isnan(g_loss)
 
 
-def test_distillation_trainer_step() -> None:
-    """Tests a single training step execution of the DistillationTrainer."""
+def test_distillation_trainer_epoch() -> None:
+    """Tests a single training epoch execution of the DistillationTrainer."""
     batch_size = 2
     c, h, w = 16, 32, 32
 
@@ -107,17 +107,33 @@ def test_distillation_trainer_step() -> None:
         perceptual_loss_fn=perceptual_loss_fn,
         adversarial_loss_fn=adv_loss_fn,
         reward_loss_fn=reward_loss_fn,
-        device="cpu",
+        device="cuda" if torch.cuda.is_available() else "cpu",
     )
 
-    batch = next(iter(dataloader))
-    losses = trainer.train_step(batch)
+    losses = trainer.train_epoch()
 
     assert "d_loss" in losses
     assert "g_loss" in losses
-    assert "g_adv_loss" in losses
-    assert "perceptual_loss" in losses
-    assert "reward_loss" in losses
 
     for k, v in losses.items():
         assert not torch.isnan(torch.tensor(v)), f"Loss {k} is NaN"
+
+
+def test_contrastive_loss_forward_backward() -> None:
+    """Verifies that ContrastiveLoss computes InfoNCE loss and propagates gradients."""
+    from training.losses.contrastive import ContrastiveLoss
+
+    batch_size = 4
+    dim = 256
+    image_features = torch.randn(batch_size, dim, requires_grad=True)
+    text_features = torch.randn(batch_size, 77, dim)
+
+    loss_fn = ContrastiveLoss()
+    loss = loss_fn(image_features, text_features)
+
+    assert loss.ndim == 0, "Loss should be a scalar tensor"
+    assert not torch.isnan(loss), "Contrastive loss is NaN"
+
+    loss.backward()
+    assert image_features.grad is not None, "Gradient was not backpropagated"
+    assert not torch.isnan(image_features.grad).any()

@@ -40,10 +40,10 @@ def ssd_inputs():
     state_dim = 8
 
     x = torch.randn(batch_size, seq_len, n_heads, head_dim, requires_grad=True)
-    dt = torch.randn(batch_size, seq_len, n_heads, requires_grad=True)
-    A = torch.randn(n_heads, requires_grad=True)
-    B = torch.randn(batch_size, seq_len, n_heads, state_dim, requires_grad=True)
-    C = torch.randn(batch_size, seq_len, n_heads, state_dim, requires_grad=True)
+    dt = (torch.randn(batch_size, seq_len, n_heads) * 0.1).requires_grad_(True)
+    A = (-torch.rand(n_heads) - 1.0).requires_grad_(True)
+    B = (torch.randn(batch_size, seq_len, n_heads, state_dim) * 0.1).requires_grad_(True)
+    C = (torch.randn(batch_size, seq_len, n_heads, state_dim) * 0.1).requires_grad_(True)
 
     return x, dt, A, B, C
 
