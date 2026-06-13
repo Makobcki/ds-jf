@@ -1,17 +1,17 @@
 model:
   name: "ds-jf-hybrid"
-  dimension: 1024
-  num_layers: 24
-  block_size: 16  # Block segment 16x16 = 256 tokens
+  dimension: 384
+  num_layers: 8
+  block_size: 4  # Block segment 16x16 = 256 tokens
 
   ssm_mixer:
-    state_dim: 64
+    state_dim: 16
     d_conv: 4
     expand: 2
     scan_directions: 4  # Horizontal, Vertical, Diagonal, Anti-diagonal
 
   attention:
-    num_heads: 16
+    num_heads: 6
     head_dim: 64
     linear_attention: true
     compression_ratio: 8

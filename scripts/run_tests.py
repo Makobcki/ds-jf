@@ -11,13 +11,18 @@ from training.logger import setup_logger
 logger = setup_logger("test_runner")
 
 if __name__ == "__main__":
+    import torch
+
+    if torch.cuda.is_available():
+        torch.set_default_device("cuda")
     logger.info("Discovering and running tests...")
     loader = unittest.TestLoader()
     # Since our tests are functions and not unittest.TestCase classes,
     # we can run them directly by importing and executing.
     try:
+        from tests.test_distillation import test_contrastive_loss_forward_backward
         from tests.test_flow import test_flow_matching_loss, test_ode_solvers
-        from tests.test_kernels import test_fused_adaln_zero
+        from tests.test_kernels import test_fused_adaln_zero, test_fused_dequant_gemm
         from tests.test_modules import (
             test_jamba_2d_backbone_forward_backward,
             test_jamba_2d_block_forward_backward,
@@ -44,6 +49,11 @@ if __name__ == "__main__":
 
         logger.info("Running test_fused_adaln_zero...")
         test_fused_adaln_zero()
+        logger.info("Running test_fused_dequant_gemm...")
+        test_fused_dequant_gemm()
+
+        logger.info("Running test_contrastive_loss_forward_backward...")
+        test_contrastive_loss_forward_backward()
 
         logger.info("All tests executed successfully!")
         sys.exit(0)

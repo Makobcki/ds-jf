@@ -4,7 +4,7 @@ training:
   num_epochs: 70
   precision: "bf16"
   grad_clip: 1.0
-  gradient_accumulation_steps: 4
+  gradient_accumulation_steps: 2
 
   logging:
     log_interval: 10
