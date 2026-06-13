@@ -1,10 +1,10 @@
 training:
-  learning_rate: 1.0e-4
-  batch_size: 2
-  num_epochs: 5
+  learning_rate: 2.0e-4
+  batch_size: 1
+  num_epochs: 4
   precision: "bf16"
   grad_clip: 1.0
-  gradient_accumulation_steps: 2
+  gradient_accumulation_steps: 4
 
   logging:
     log_interval: 10
