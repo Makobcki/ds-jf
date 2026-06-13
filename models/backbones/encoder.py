@@ -18,7 +18,7 @@ class UnifiedDualHeadEncoder(nn.Module):
         in_channels: int = 3,
         base_dim: int = 128,
         spatial_dim: int = 16,
-        semantic_dim: int = 512,
+        semantic_dim: int = 1024,
         num_quantizers: int = 4,
         codebook_size: int = 1024,
     ) -> None:
@@ -129,8 +129,11 @@ class UnifiedDualHeadEncoder(nn.Module):
         spatial_quantized, quant_loss = self._quantize_rvq(spatial_unquantized)
 
         # 2. Semantic Head (Attention Pooling)
+        # Detach shared features to apply Stop-Gradient. This prevents the semantic head
+        # from modifying the trunk weights, resolving gradient conflicts with the spatial head.
+        detached_shared = shared_feats.detach()
         # Flatten shared features for attention: (B, H*W, C_trunk)
-        flat_shared = shared_feats.flatten(2).transpose(1, 2)
+        flat_shared = detached_shared.flatten(2).transpose(1, 2)
         # Expand query: (B, 1, C_trunk)
         query = self.semantic_query.expand(b, -1, -1)
         # Attention pooling: Query attends to flattened features

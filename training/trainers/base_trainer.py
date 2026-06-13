@@ -1,64 +1,232 @@
-"""Trainer class for training the Base Continuous Flow Matching model."""
+"""Trainer class for training the Base Continuous Flow Matching model.
+
+Supports two modes:
+1. **Pipeline mode** (preferred): Accepts a DSJFPipeline which handles encoder,
+   backbone, decoder, flow matching, contrastive loss, and quantization routing
+   as a single unified module.
+2. **Legacy mode**: Accepts a bare nn.Module + ContinuousFlowMatching for
+   backward compatibility with existing scripts and tests.
+"""
+
+from __future__ import annotations
+
+from typing import Any
 
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
-from models.flow.flow_matching import ContinuousFlowMatching
+from training.logger import setup_logger
+
+logger = setup_logger("BaseFlowTrainer")
 
 
 class BaseFlowTrainer:
-    """Trainer for continuous-time Flow Matching models."""
+    """Trainer for continuous-time Flow Matching models.
+
+    Operates in pipeline mode when initialized with a DSJFPipeline instance
+    (via ``pipeline`` kwarg), using its ``compute_loss()`` method to obtain
+    the full training loss (flow + quantization + semantic alignment).
+
+    Falls back to legacy mode when initialized with a bare model + CFM,
+    computing only the raw flow matching MSE loss.
+    """
 
     def __init__(
         self,
-        model: nn.Module,
-        dataloader: DataLoader,
-        optimizer: torch.optim.Optimizer,
-        cfm: ContinuousFlowMatching,
+        model: nn.Module | None = None,
+        dataloader: DataLoader | None = None,
+        optimizer: torch.optim.Optimizer | None = None,
+        cfm: Any | None = None,
+        grad_clip: float | None = None,
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
+        lr_scheduler: Any | None = None,
+        pipeline: Any | None = None,
+        gradient_accumulation_steps: int = 1,
+        log_interval: int = 10,
     ) -> None:
         """Initializes the BaseFlowTrainer.
 
         Args:
-            model: The Jamba-2D flow prediction model.
+            model: The velocity prediction model (legacy mode).
+                Ignored when ``pipeline`` is provided.
             dataloader: DataLoader with cached latents.
             optimizer: Optimizer.
-            cfm: CFM helper.
+            cfm: CFM helper (legacy mode). Ignored when ``pipeline`` is provided.
+            grad_clip: Value to clip gradients to.
             device: Training device.
+            lr_scheduler: Learning rate scheduler.
+            pipeline: DSJFPipeline instance for end-to-end training.
+                When provided, ``model`` and ``cfm`` are ignored.
+            gradient_accumulation_steps: Number of micro-batches to accumulate
+                before an optimizer step.
+            log_interval: Log training metrics every N steps.
         """
-        self.model = model
-        self.dataloader = dataloader
-        self.optimizer = optimizer
+        self.pipeline = pipeline
         self.cfm = cfm
+        self.grad_clip = grad_clip
         self.device = device
-        self.model.to(self.device)
+        self.lr_scheduler = lr_scheduler
+        self.gradient_accumulation_steps = max(1, gradient_accumulation_steps)
+        self.log_interval = log_interval
+        self.global_step = 0
 
-    def train_epoch(self) -> float:
-        """Trains the model for one epoch.
+        # Resolve the trainable module
+        if pipeline is not None:
+            self.model = pipeline
+        elif model is not None:
+            self.model = model
+        else:
+            raise ValueError("Either `pipeline` or `model` must be provided.")
+
+        import os
+
+        import torch.distributed as dist
+
+        if dist.is_initialized():
+            from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
+
+            if self.model.__class__.__name__ != "FullyShardedDataParallel":
+                local_rank = int(os.environ.get("LOCAL_RANK", 0))
+                if torch.cuda.is_available():
+                    torch.cuda.set_device(local_rank)
+                    self.model = self.model.to(f"cuda:{local_rank}")
+                self.model = FSDP(self.model)
+                if optimizer is not None:
+                    optimizer = optimizer.__class__(self.model.parameters(), **optimizer.defaults)
+                    if lr_scheduler is not None:
+                        lr_scheduler.optimizer = optimizer
+
+        if dataloader is None:
+            raise ValueError("`dataloader` is required.")
+        self.dataloader = dataloader
+
+        if optimizer is None:
+            raise ValueError("`optimizer` is required.")
+        self.optimizer = optimizer
+
+        # FSDP manages device placement internally. If not FSDP, move to target device.
+        if not dist.is_initialized():
+            self.model.to(self.device)
+
+    def _is_pipeline_mode(self) -> bool:
+        """Returns True if operating in pipeline mode."""
+        return self.pipeline is not None
+
+    def _compute_step_loss(
+        self,
+        batch: dict[str, Any],
+        model_dtype: torch.dtype,
+    ) -> dict[str, torch.Tensor]:
+        """Computes loss for a single micro-batch.
+
+        Args:
+            batch: Data batch from the dataloader.
+            model_dtype: Dtype for casting input tensors.
 
         Returns:
-            The average training loss for the epoch.
+            Dictionary containing 'total_loss' and per-component losses.
         """
-        self.model.train()
-        total_loss = 0.0
+        if self._is_pipeline_mode():
+            images_or_latents = batch.get("images", batch.get("latents"))
+            if images_or_latents is None:
+                raise KeyError("Batch must contain 'images' or 'latents' key.")
 
-        for batch in self.dataloader:
-            # Latents (x1) and text conditioning (cond)
-            x1 = batch["latents"].to(self.device)
-            cond = batch["text_embeddings"].to(self.device)
-
-            # Sample Gaussian noise (x0) matching latent shape
+            x = images_or_latents.to(self.device, dtype=model_dtype)
+            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype)
+            return self.pipeline.compute_loss(x, cond)
+        else:
+            # Legacy mode: bare model + CFM
+            x1 = batch["latents"].to(self.device, dtype=model_dtype)
+            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype)
             x0 = torch.randn_like(x1)
 
-            self.optimizer.zero_grad()
-
-            # Compute flow matching loss
             loss = self.cfm.compute_loss(self.model, x1, x0, cond)
 
+            # Collect Load Balancing Loss from routers
+            router_loss = 0.0
+            if hasattr(self.model, "backbone") and hasattr(self.model.backbone, "blocks"):
+                for block in self.model.backbone.blocks:
+                    if hasattr(block, "ssm_mixer") and hasattr(block.ssm_mixer, "router"):
+                        router_loss += getattr(block.ssm_mixer.router, "load_balancing_loss", 0.0)
+            
+            # Weight for router loss could be configurable, e.g. 0.01
+            router_weight = 0.01
+            total_loss = loss + router_weight * router_loss
+
+            return {
+                "total_loss": total_loss,
+                "flow_loss": loss,
+                "router_loss": router_loss,
+            }
+
+    def train_epoch(self, epoch: int = 0) -> float:
+        """Trains the model for one epoch.
+
+        Supports gradient accumulation: the optimizer step is performed
+        every ``gradient_accumulation_steps`` micro-batches.
+
+        Args:
+            epoch: Current epoch index (used for distributed sampler).
+
+        Returns:
+            The average total training loss for the epoch.
+        """
+        if hasattr(self.dataloader, "sampler") and hasattr(self.dataloader.sampler, "set_epoch"):
+            self.dataloader.sampler.set_epoch(epoch)
+
+        self.model.train()
+        total_loss = 0.0
+        num_batches = 0
+        accum_loss = 0.0
+
+        model_dtype = next(self.model.parameters()).dtype
+
+        self.optimizer.zero_grad()
+
+        for step_idx, batch in enumerate(self.dataloader):
+            losses = self._compute_step_loss(batch, model_dtype)
+            loss = losses["total_loss"] / self.gradient_accumulation_steps
             loss.backward()
+
+            accum_loss += losses["total_loss"].item()
+
+            if (step_idx + 1) % self.gradient_accumulation_steps == 0:
+                if self.grad_clip is not None:
+                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
+                self.optimizer.step()
+                self.optimizer.zero_grad()
+
+                if self.lr_scheduler is not None:
+                    self.lr_scheduler.step()
+
+                self.global_step += 1
+
+                if self.global_step % self.log_interval == 0:
+                    avg = accum_loss / self.gradient_accumulation_steps
+                    logger.info(
+                        "Step %d | loss=%.4f | lr=%.2e",
+                        self.global_step,
+                        avg,
+                        self.optimizer.param_groups[0]["lr"],
+                    )
+
+                total_loss += accum_loss
+                accum_loss = 0.0
+                num_batches += 1
+
+        # Handle remaining accumulated gradients
+        remaining = len(self.dataloader) % self.gradient_accumulation_steps
+        if remaining != 0:
+            if self.grad_clip is not None:
+                torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
             self.optimizer.step()
+            self.optimizer.zero_grad()
+            if self.lr_scheduler is not None:
+                self.lr_scheduler.step()
 
-            total_loss += loss.item()
+            self.global_step += 1
+            total_loss += accum_loss
+            num_batches += 1
 
-        return total_loss / len(self.dataloader)
+        return total_loss / max(1, num_batches * self.gradient_accumulation_steps)

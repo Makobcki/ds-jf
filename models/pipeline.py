@@ -173,10 +173,12 @@ class DSJFPipeline(nn.Module):
         )
 
         # Phase 3.2: Critical Layer Isolation (Dynamic Precision Routing)
+        # Quantization config lives inside model: in the YAML, fallback to top-level for compat
         kv_cache_precision = "BF16"
-        if "quantization" in model_cfg:
-            pipeline = apply_quantization(pipeline, model_cfg["quantization"])
-            kv_cache_precision = model_cfg["quantization"].get("kv_cache_precision", "BF16")
+        quant_cfg = m.get("quantization", model_cfg.get("quantization"))
+        if quant_cfg is not None:
+            pipeline = apply_quantization(pipeline, quant_cfg)
+            kv_cache_precision = quant_cfg.get("kv_cache_precision", "BF16")
 
         pipeline.kv_cache_precision = kv_cache_precision
 
@@ -284,10 +286,16 @@ class DSJFPipeline(nn.Module):
         solver_type: str = "heun",
         latent_size: int | None = None,
         generator: torch.Generator | None = None,
+        cfg_scale: float = 1.0,
     ) -> torch.Tensor:
         """Generates images from noise using ODE trajectory integration.
 
         Full pipeline: sample noise z₀ → ODE solve → z_T → decode → image.
+
+        When ``cfg_scale > 1.0``, Classifier-Free Guidance (CFG) is applied:
+        the backbone is called with both conditional and unconditional
+        (zero) embeddings, and the velocity predictions are interpolated as
+        ``v = v_uncond + cfg_scale * (v_cond - v_uncond)``.
 
         Args:
             text_embeddings: Text conditioning of shape (B, L, D).
@@ -297,6 +305,8 @@ class DSJFPipeline(nn.Module):
             solver_type: ODE solver type: "heun" (predictor-corrector) or "euler".
             latent_size: Override spatial size of latent grid. Defaults to self.latent_size.
             generator: Optional random generator for reproducibility.
+            cfg_scale: Classifier-Free Guidance scale. Values > 1.0 amplify
+                the prompt conditioning effect. Default 1.0 (no CFG).
 
         Returns:
             Generated images of shape (B, 3, H, W) in range [-1, 1].
@@ -325,7 +335,7 @@ class DSJFPipeline(nn.Module):
             generator=generator,
         )
 
-        # Select and run ODE solver
+        # Select solver
         if solver_type == "heun":
             solver = HeunODESolver(steps=num_steps)
         elif solver_type == "euler":
@@ -335,7 +345,25 @@ class DSJFPipeline(nn.Module):
 
         kv_caches = self._create_kv_caches() if not self.compile_backbone else None
 
-        z_final = solver.solve(self.backbone, z0, cond=text_embeddings, kv_caches=kv_caches)
+        if cfg_scale > 1.0:
+            # CFG: create unconditional embeddings (zeros) and double-batch
+            uncond_embeddings = torch.zeros_like(text_embeddings)
+
+            def cfg_backbone(
+                z: torch.Tensor, t: torch.Tensor, cond: torch.Tensor, **kwargs: Any
+            ) -> torch.Tensor:
+                # Concatenate conditional and unconditional along batch dim
+                z_double = torch.cat([z, z], dim=0)
+                cond_double = torch.cat([cond, uncond_embeddings], dim=0)
+                v_double = self.backbone(
+                    z_double, t.expand(z_double.shape[0]), cond_double, **kwargs
+                )
+                v_cond, v_uncond = v_double.chunk(2, dim=0)
+                return v_uncond + cfg_scale * (v_cond - v_uncond)
+
+            z_final = solver.solve(cfg_backbone, z0, cond=text_embeddings, kv_caches=kv_caches)
+        else:
+            z_final = solver.solve(self.backbone, z0, cond=text_embeddings, kv_caches=kv_caches)
 
         # Decode latents to pixel space
         images = self.decode(z_final)
@@ -406,14 +434,22 @@ class DSJFPipeline(nn.Module):
         targets = torch.arange(batch_size, device=sem_feats.device)
         contrastive_loss = torch.nn.functional.cross_entropy(sim / tau, targets)
 
+        # Collect Load Balancing Loss from routers
+        router_loss = 0.0
+        if hasattr(self.backbone, "blocks"):
+            for block in self.backbone.blocks:
+                if hasattr(block, "ssm_mixer") and hasattr(block.ssm_mixer, "router"):
+                    router_loss += getattr(block.ssm_mixer.router, "load_balancing_loss", 0.0)
+
         # 5. Combined loss
-        total_loss = flow_loss + 0.02 * quant_loss + contrastive_loss
+        total_loss = flow_loss + 0.02 * quant_loss + contrastive_loss + 0.01 * router_loss
 
         return {
             "total_loss": total_loss,
             "flow_loss": flow_loss,
             "quantization_loss": quant_loss,
             "semantic_loss": contrastive_loss,
+            "router_loss": router_loss,
         }
 
     @torch.no_grad()
