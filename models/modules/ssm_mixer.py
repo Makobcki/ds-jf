@@ -198,11 +198,7 @@ class Mamba2DMixer(nn.Module):
     def _associative_scan_1d(
         self, x: torch.Tensor, dt: torch.Tensor, A: torch.Tensor, B: torch.Tensor, C: torch.Tensor
     ) -> torch.Tensor:
-        """Performs a parallel associative scan over a 1D sequence.
-
-        Uses the Hillis-Steele parallel prefix scan algorithm with O(log₂ L)
-        depth instead of O(L) sequential steps. This enables full tensor core
-        utilization on GPU for the SSM recurrence.
+        """Performs a parallel associative scan over a 1D sequence using a fused Triton kernel.
 
         Args:
             x: Input tensor of shape (B, L, D).
@@ -214,9 +210,7 @@ class Mamba2DMixer(nn.Module):
         Returns:
             Output tensor of shape (B, L, D) after scan.
         """
-        from kernels.parallel_scan import parallel_associative_scan
-
-        batch_size, seq_len, dim = x.shape
+        from kernels.parallel_scan import fused_mamba_scan_1d
 
         # Parse B, C and x_ssm from B and C if they are the full projection tensor
         if B.shape[-1] == self.state_dim * 2 + self.inner_dim:
@@ -226,35 +220,8 @@ class Mamba2DMixer(nn.Module):
         else:
             B_parsed, C_parsed, x_ssm = B, C, x
 
-        # Ensure dt is positive and compute transition matrices
-        dt_soft = nn.functional.softplus(dt)  # (B, L, D)
-        A_neg = -torch.exp(A)  # (D, N)
-
-        # Discretize: dA = exp(dt * A), dB = dt * B, dB_x = dB * x
-        # dt_expanded: (B, L, D, 1)
-        dt_expanded = dt_soft.unsqueeze(-1)
-        # A_expanded: (1, 1, D, N)
-        A_expanded = A_neg.unsqueeze(0).unsqueeze(0)
-        dA = torch.exp(dt_expanded * A_expanded)  # (B, L, D, N)
-
-        # B_expanded: (B, L, 1, N)
-        B_expanded = B_parsed.unsqueeze(-2)
-        dB = dt_expanded * B_expanded  # (B, L, D, N)
-
-        # x_ssm_expanded: (B, L, D, 1)
-        x_ssm_expanded = x_ssm.unsqueeze(-1)
-        dB_x = dB * x_ssm_expanded  # (B, L, D, N)
-
-        # Parallel associative scan over the sequence dimension (dim=-2)
-        # Recurrence: h[t] = dA[t] * h[t-1] + dB_x[t]
-        # gates = dA, values = dB_x, both of shape (B, L, D, N)
-        h_all = parallel_associative_scan(dA, dB_x)  # (B, L, D, N)
-
-        # Compute output: y[t] = sum_n(h[t] * C[t]) over state dimension N
-        # C_expanded: (B, L, 1, N)
-        C_expanded = C_parsed.unsqueeze(-2)
-        y = torch.sum(h_all * C_expanded, dim=-1)  # (B, L, D)
-
+        # The Triton kernel expects raw inputs and will compute softplus(dt) and -exp(A) internally.
+        y = fused_mamba_scan_1d(x_ssm, dt, A, B_parsed, C_parsed)
         return y
 
     def _shift_grid(self, x: torch.Tensor, direction: str = "right") -> torch.Tensor:

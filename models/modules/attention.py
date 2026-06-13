@@ -1,9 +1,188 @@
-"""Linearized and compressed attention module for global context integration."""
+"""Attention modules: FlashDenseAttention for intra-block and SparseGlobalAttention for global context."""
 
 import math
+from typing import Any
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
+
+from models.modules.kv_cache import KVCache
+
+
+class CrossAttention(nn.Module):
+    """Multi-Head Cross Attention between image latents and text embeddings."""
+
+    def __init__(
+        self,
+        dim: int,
+        context_dim: int = 1024,
+        num_heads: int = 8,
+        head_dim: int = 64,
+        dropout: float = 0.0,
+    ) -> None:
+        """Initializes the CrossAttention block.
+
+        Args:
+            dim: Dimension of the image latents.
+            context_dim: Dimension of the text embeddings (e.g. 1024 for CLIP).
+            num_heads: Number of attention heads.
+            head_dim: Dimensionality of each head.
+            dropout: Dropout probability.
+        """
+        super().__init__()
+        self.dim = dim
+        self.context_dim = context_dim
+        self.num_heads = num_heads
+        self.head_dim = head_dim
+        self.inner_dim = num_heads * head_dim
+        self.dropout = dropout
+        self.scale = 1.0 / math.sqrt(self.head_dim)
+
+        self.q_proj = nn.Linear(dim, self.inner_dim, bias=False)
+        self.kv_proj = nn.Linear(context_dim, 2 * self.inner_dim, bias=False)
+        self.out_proj = nn.Linear(self.inner_dim, dim, bias=False)
+
+        # Zero-initialize the output projection for smooth integration
+        nn.init.zeros_(self.out_proj.weight)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        context: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Forward pass of Cross Attention.
+
+        Args:
+            x: Image latents of shape (B, N, C).
+            context: Text embeddings of shape (B, L, C_context).
+            attn_mask: Optional attention mask.
+
+        Returns:
+            Output tensor of shape (B, N, C).
+        """
+        batch_size, seq_len, _ = x.shape
+        _, ctx_len, _ = context.shape
+        h = self.num_heads
+
+        # Project Q from image, KV from text
+        q = self.q_proj(x).view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        kv = self.kv_proj(context).view(batch_size, ctx_len, 2, h, self.head_dim)
+        
+        k, v = kv.unbind(dim=2)
+        k = k.transpose(1, 2)
+        v = v.transpose(1, 2)
+
+        dropout_p = self.dropout if self.training else 0.0
+        
+        out = F.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            attn_mask=attn_mask,
+            dropout_p=dropout_p,
+            is_causal=False,
+        )
+
+        out = out.transpose(1, 2).contiguous().view(batch_size, seq_len, self.inner_dim)
+        return self.out_proj(out)
+
+class FlashDenseAttention(nn.Module):
+    """Dense self-attention using PyTorch's Scaled Dot-Product Attention (SDPA).
+
+    Automatically dispatches to the optimal backend:
+    - FlashAttention-2/3 on CUDA (tiled SRAM computation, O(N) memory)
+    - Memory-efficient attention fallback
+    - Math reference on CPU
+
+    Replaces nn.MultiheadAttention for intra-block attention in Jamba-2D,
+    providing ~2-3x throughput and ~10x memory reduction on GPU via
+    SRAM-resident tiled computation in FP16/BF16.
+
+    Compared to nn.MultiheadAttention:
+    - No materialization of the full N×N attention matrix in HBM
+    - Native support for BF16/FP16 without precision loss
+    - Fused softmax + dropout in a single kernel launch
+    """
+
+    def __init__(
+        self,
+        dim: int,
+        num_heads: int = 8,
+        head_dim: int = 64,
+        dropout: float = 0.0,
+        bias: bool = False,
+    ) -> None:
+        """Initializes FlashDenseAttention.
+
+        Args:
+            dim: Input/output channel dimension.
+            num_heads: Number of attention heads.
+            head_dim: Dimensionality of each attention head.
+            dropout: Attention dropout probability (applied during training only).
+            bias: Whether to include bias in Q/K/V/output projections.
+        """
+        super().__init__()
+        self.dim = dim
+        self.num_heads = num_heads
+        self.head_dim = head_dim
+        self.inner_dim = num_heads * head_dim
+        self.dropout = dropout
+
+        # Single Q/K/V projection for kernel fusion with AdaLN
+        self.in_proj = nn.Linear(dim, 3 * self.inner_dim, bias=bias)
+        self.out_proj = nn.Linear(self.inner_dim, dim, bias=bias)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+        kv_cache: KVCache | None = None,
+        pre_projected: bool = False,
+    ) -> torch.Tensor:
+        """Forward pass of FlashDenseAttention (self-attention).
+
+        Args:
+            x: Input tensor of shape (B, N, C) where N is the sequence length
+                within a single spatial block (typically block_size²=256).
+            attn_mask: Optional attention mask of shape (B, num_heads, N, N)
+                or broadcastable. Additive mask (0 = attend, -inf = mask).
+            kv_cache: Optional stateful Key-Value cache.
+            pre_projected: Whether input is already projected to QKV.
+
+        Returns:
+            Output tensor of shape (B, N, C).
+        """
+        batch_size, seq_len, _ = x.shape
+        h = self.num_heads
+
+        # Project to Q, K, V and reshape for multi-head: (B, N, h, d) -> (B, h, N, d)
+        qkv = x if pre_projected else self.in_proj(x)
+
+        q, k, v = qkv.chunk(3, dim=-1)
+        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+
+        if kv_cache is not None:
+            k, v = kv_cache.update(k, v)
+
+        # SDPA auto-dispatches to FlashAttention-2/3 on CUDA, mem-efficient, or math backend
+        # FlashAttention kernel: tiled matmul in SRAM, never materializes N×N attention matrix
+        dropout_p = self.dropout if self.training else 0.0
+        out = F.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            attn_mask=attn_mask,
+            dropout_p=dropout_p,
+            is_causal=False,  # Intra-block attention is fully bidirectional
+        )  # (B, h, N, d)
+
+        # Reshape back: (B, h, N, d) -> (B, N, h*d) -> project to (B, N, C)
+        out = out.transpose(1, 2).contiguous().view(batch_size, seq_len, self.inner_dim)
+        return self.out_proj(out)
 
 
 class SparseGlobalAttention(nn.Module):
@@ -101,4 +280,136 @@ class SparseGlobalAttention(nn.Module):
 
         # Reshape and project out
         out = out.permute(0, 2, 1, 3).contiguous().view(batch_size, seq_len, self.inner_dim)
+        return self.out_proj(out)
+
+
+class RingAttention(nn.Module):
+    """Ring Attention implementation for Context Parallelism.
+
+    Shards sequence dimension across GPUs and computes global attention via ring-style
+    communication of Key-Value blocks, using online softmax.
+    """
+
+    def __init__(
+        self,
+        dim: int,
+        num_heads: int = 8,
+        head_dim: int = 64,
+        dropout: float = 0.0,
+        bias: bool = False,
+    ) -> None:
+        """Initializes RingAttention.
+
+        Args:
+            dim: Input/output channel dimension.
+            num_heads: Number of attention heads.
+            head_dim: Dimensionality of each attention head.
+            dropout: Attention dropout probability.
+            bias: Whether to include bias in projections.
+        """
+        super().__init__()
+        self.dim = dim
+        self.num_heads = num_heads
+        self.head_dim = head_dim
+        self.inner_dim = num_heads * head_dim
+        self.dropout = dropout
+
+        self.in_proj = nn.Linear(dim, 3 * self.inner_dim, bias=bias)
+        self.out_proj = nn.Linear(self.inner_dim, dim, bias=bias)
+        self.scale = 1.0 / math.sqrt(self.head_dim)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        group: Any = None,
+    ) -> torch.Tensor:
+        """Forward pass of RingAttention.
+
+        Args:
+            x: Input tensor of shape (B, N_local, C) where N_local is sequence length sharded.
+            group: Process group for ring communication. If None, falls back to local SDPA.
+
+        Returns:
+            Output tensor of shape (B, N_local, C).
+        """
+        import torch.distributed as dist
+
+        # Fallback to local attention if distributed is not initialized or group size is 1
+        if group is None or not dist.is_initialized() or dist.get_world_size(group) <= 1:
+            batch_size, seq_len, _ = x.shape
+            h = self.num_heads
+            qkv = self.in_proj(x)
+            q, k, v = qkv.chunk(3, dim=-1)
+            q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+            k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+            v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+            out = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                dropout_p=self.dropout if self.training else 0.0,
+                is_causal=False,
+            )
+            out = out.transpose(1, 2).contiguous().view(batch_size, seq_len, self.inner_dim)
+            return self.out_proj(out)
+
+        world_size = dist.get_world_size(group)
+        rank = dist.get_rank(group)
+
+        next_rank = (rank + 1) % world_size
+        prev_rank = (rank - 1) % world_size
+
+        batch_size, seq_len, _ = x.shape
+        h = self.num_heads
+
+        qkv = self.in_proj(x)
+        q, k, v = qkv.chunk(3, dim=-1)
+
+        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+
+        local_max = torch.full(
+            (batch_size, h, seq_len, 1), float("-inf"), device=x.device, dtype=q.dtype
+        )
+        local_sum = torch.zeros((batch_size, h, seq_len, 1), device=x.device, dtype=q.dtype)
+        local_out = torch.zeros_like(q)
+
+        curr_k = k
+        curr_v = v
+
+        for step in range(world_size):
+            scores = torch.matmul(q, curr_k.transpose(-1, -2)) * self.scale
+            block_max = torch.max(scores, dim=-1, keepdim=True).values
+
+            new_max = torch.maximum(local_max, block_max)
+            exp_scale_old = torch.exp(local_max - new_max)
+            exp_scale_block = torch.exp(block_max - new_max)
+
+            exp_scores = torch.exp(scores - block_max)
+            block_sum = torch.sum(exp_scores, dim=-1, keepdim=True)
+
+            local_sum = local_sum * exp_scale_old + block_sum * exp_scale_block
+            block_out = torch.matmul(exp_scores, curr_v)
+            local_out = local_out * exp_scale_old + block_out * exp_scale_block
+            local_max = new_max
+
+            if step < world_size - 1:
+                next_k = torch.empty_like(curr_k)
+                next_v = torch.empty_like(curr_v)
+
+                reqs = [
+                    dist.irecv(next_k, src=prev_rank, group=group),
+                    dist.irecv(next_v, src=prev_rank, group=group),
+                    dist.isend(curr_k, dst=next_rank, group=group),
+                    dist.isend(curr_v, dst=next_rank, group=group),
+                ]
+                for req in reqs:
+                    req.wait()
+
+                curr_k = next_k
+                curr_v = next_v
+
+        out = local_out / (local_sum + 1e-6)
+        out = out.transpose(1, 2).contiguous().view(batch_size, seq_len, self.inner_dim)
         return self.out_proj(out)

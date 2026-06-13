@@ -1,5 +1,7 @@
-"""Custom CUDA and OpenAI Triton kernels for NVFP4/MXFP8 optimization."""
+"""Custom kernels package."""
 
-from kernels.fused_ops import fused_adaln_zero_mamba_first_layer, fused_dequant_gemm
+from kernels.parallel_scan import fused_mamba_scan_1d
 
-__all__ = ["fused_dequant_gemm", "fused_adaln_zero_mamba_first_layer"]
+__all__ = [
+    "fused_mamba_scan_1d"
+]
