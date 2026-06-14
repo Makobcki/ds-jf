@@ -1,0 +1,33 @@
+model:
+  name: "ds-jf-hybrid"
+  dimension: 512
+  num_layers: 8
+  block_size: 16
+
+  ssm_mixer:
+    state_dim: 64
+    d_conv: 4
+    expand: 2
+    scan_directions: 4
+
+  attention:
+    num_heads: 8
+    head_dim: 64
+    linear_attention: true
+    compression_ratio: 8
+
+  routing:
+    num_routes: 4
+    gumbel_temperature: 1.0
+    sparsity_factor: 0.1
+
+  quantization:
+    weight_precision: "NVFP4"
+    activation_precision: "MXFP8"
+    kv_cache_precision: "MXFP8"
+    whitelist_layers:
+      - "embedding"
+      - "norm"
+      - "time_projection"
+      - "first_denoise"
+      - "last_denoise"
