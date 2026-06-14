@@ -34,6 +34,9 @@ def main() -> None:
     parser.add_argument(
         "--checkpoint", type=str, required=True, help="Path to generator model checkpoint"
     )
+    parser.add_argument(
+        "--resolution", type=int, default=256, help="Image resolution (e.g. 256 or 512)"
+    )
 
     args = parser.parse_args()
 
@@ -137,8 +140,9 @@ def main() -> None:
         solver = EulerODESolver(steps=args.steps)
 
     # Generate initial noise in latent space
-    # For a 256x256 image output, latents are (1, 16, 64, 64)
-    z0 = torch.randn(1, 16, 64, 64, device=device, dtype=dtype)
+    # The VAE maps spatial dimensions from latent to pixel space via a 4x upscale factor
+    latent_size = args.resolution // 4
+    z0 = torch.randn(1, 16, latent_size, latent_size, device=device, dtype=dtype)
 
     logger.info("Solving ODE trajectory using %s solver in %d steps...", args.solver, args.steps)
 
