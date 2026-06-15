@@ -324,6 +324,7 @@ class Jamba2DBlock(nn.Module):
             kv_cache=kv_cache,
             pre_projected=False,
             attn_mask=attn_mask,
+            grid_dim=(h, w),
         )
         # Reassemble to full sequence
         assembled_attn = self._block_assemble(blocks_attn, batch_size, h_padded, w_padded, h, w)

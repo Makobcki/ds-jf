@@ -11,12 +11,24 @@ from models.modules.kv_cache import KVCache
 
 
 def compute_2d_rope_freqs(
-    coords: torch.Tensor, head_dim: int, base: float = 10000.0
+    coords: torch.Tensor,
+    head_dim: int,
+    base: float = 10000.0,
+    grid_dim: tuple[int, int] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Computes 2D Rotary Position Embedding frequencies."""
     half_dim = head_dim // 2
     x = coords[..., 0]
     y = coords[..., 1]
+
+    # Scale coords from [-1, 1] to mimic integer step spacing 1
+    if grid_dim is not None:
+        h, w = grid_dim
+        # Max coordinate is 1.0, minimum is -1.0. To make step size 1,
+        # multiply by (W - 1) / 2. Use max(1, ...) to avoid multiplying by 0.
+        x = x * max(1.0, (w - 1) / 2.0)
+        y = y * max(1.0, (h - 1) / 2.0)
+
     inv_freq = 1.0 / (
         base ** (torch.arange(0, half_dim, 2, dtype=torch.float32, device=coords.device) / half_dim)
     )
@@ -174,6 +186,7 @@ class FlashDenseAttention(nn.Module):
         attn_mask: torch.Tensor | None = None,
         kv_cache: KVCache | None = None,
         pre_projected: bool = False,
+        grid_dim: tuple[int, int] | None = None,
     ) -> torch.Tensor:
         """Forward pass of FlashDenseAttention (self-attention).
 
@@ -185,6 +198,7 @@ class FlashDenseAttention(nn.Module):
             coords: Optional 2D coordinates of shape (B, N, 2) for 2D-RoPE.
             kv_cache: Optional stateful Key-Value cache.
             pre_projected: Whether input is already projected to QKV.
+            grid_dim: Optional grid dimensions (H, W) to scale continuous coordinates.
 
         Returns:
             Output tensor of shape (B, N, C).
@@ -202,7 +216,7 @@ class FlashDenseAttention(nn.Module):
 
         # Apply 2D-RoPE if coordinates are provided
         if coords is not None:
-            freqs_cos, freqs_sin = compute_2d_rope_freqs(coords, self.head_dim)
+            freqs_cos, freqs_sin = compute_2d_rope_freqs(coords, self.head_dim, grid_dim=grid_dim)
             q = apply_rotary_emb(q, freqs_cos, freqs_sin)
             k = apply_rotary_emb(k, freqs_cos, freqs_sin)
 
