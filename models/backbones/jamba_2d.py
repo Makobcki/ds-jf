@@ -27,7 +27,9 @@ class SpatialAdaLNZero(nn.Module):
         self.modulation_proj = nn.Sequential(
             nn.Linear(2, dim),
             nn.SiLU(),
-            nn.Linear(dim, 9 * dim),  # scale/shift/gate for 3 modules (Self-Attention, Cross-Attention, SSM)
+            nn.Linear(
+                dim, 9 * dim
+            ),  # scale/shift/gate for 3 modules (Self-Attention, Cross-Attention, SSM)
         )
         # Projection layer for global conditioning embedding
         self.cond_proj = nn.Sequential(
@@ -55,7 +57,9 @@ class SpatialAdaLNZero(nn.Module):
         if cond_emb is not None:
             params = params + self.cond_proj(cond_emb).unsqueeze(1)  # (B, 1, 9 * dim)
 
-        scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = params.chunk(9, dim=-1)
+        scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = params.chunk(
+            9, dim=-1
+        )
 
         return scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s
 
@@ -222,6 +226,7 @@ class Jamba2DBlock(nn.Module):
             x: Input tensor of shape (B, N, C).
             coords: Coordinate maps of shape (B, N, 2).
             cond_emb: Optional joint conditioning embedding of shape (B, C).
+            text_cond: Optional text conditioning embeddings.
             h: Optional height dimension of the grid.
             w: Optional width dimension of the grid.
             kv_cache: Optional KV Cache for attention.
@@ -236,7 +241,9 @@ class Jamba2DBlock(nn.Module):
             h = w = grid_dim
 
         # 1. Normalization & Spatial Modulation parameters using AdaLN-Zero
-        scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = self.spatial_norm(coords, cond_emb)
+        scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = (
+            self.spatial_norm(coords, cond_emb)
+        )
 
         # 2. Local Dense Attention within blocks
         # Use custom fused kernel to perform normalization and weight modulation in SRAM
@@ -250,12 +257,12 @@ class Jamba2DBlock(nn.Module):
         )
         # Segment into blocks with optional shift
         blocks, h_padded, w_padded = self._block_segment(x_attn_in, h, w)
+        coords_blocks, _, _ = self._block_segment(coords, h, w)
 
         attn_mask = None
         if self.shift_size > 0:
             # Generate or load cached Swin attention mask
             if (h_padded, w_padded) not in self._attn_masks:
-
                 img_mask = torch.zeros((1, h_padded, w_padded, 1), device=x.device)
                 h_slices = (
                     slice(0, -self.block_size),
@@ -300,17 +307,23 @@ class Jamba2DBlock(nn.Module):
                 )
 
                 diff = mask_windows.unsqueeze(1) - mask_windows.unsqueeze(2)
-                mask = diff.masked_fill(diff != 0, float("-inf")).masked_fill(diff == 0, 0.0).to(dtype=x.dtype)
+                mask = (
+                    diff.masked_fill(diff != 0, float("-inf"))
+                    .masked_fill(diff == 0, 0.0)
+                    .to(dtype=x.dtype)
+                )
                 mask = mask.unsqueeze(1)  # (Num_Blocks, 1, N, N)
 
                 self._attn_masks[(h_padded, w_padded)] = mask
-
-            num_blocks = blocks.shape[0] // batch_size
             attn_mask = self._attn_masks[(h_padded, w_padded)].repeat(batch_size, 1, 1, 1)
 
         # Execute self-attention inside blocks
         blocks_attn = self.local_attn(
-            blocks, kv_cache=kv_cache, pre_projected=False, attn_mask=attn_mask
+            blocks,
+            coords=coords_blocks,
+            kv_cache=kv_cache,
+            pre_projected=False,
+            attn_mask=attn_mask,
         )
         # Reassemble to full sequence
         assembled_attn = self._block_assemble(blocks_attn, batch_size, h_padded, w_padded, h, w)
@@ -407,6 +420,7 @@ class Jamba2DBackbone(nn.Module):
             x: Input latent sequence of shape (B, N, C).
             coords: Coordinate maps of shape (B, N, 2). If None, generated dynamically.
             cond_emb: Optional joint conditioning embedding of shape (B, C).
+            text_cond: Optional text conditioning embeddings.
             h: Optional height dimension of the grid.
             w: Optional width dimension of the grid.
             kv_caches: Optional list of KVCache objects per layer.
@@ -438,7 +452,15 @@ class Jamba2DBackbone(nn.Module):
 
                 x = checkpoint(block, x, coords, cond_emb, text_cond, h, w, use_reentrant=False)
             else:
-                x = block(x, coords=coords, cond_emb=cond_emb, text_cond=text_cond, h=h, w=w, kv_cache=layer_cache)
+                x = block(
+                    x,
+                    coords=coords,
+                    cond_emb=cond_emb,
+                    text_cond=text_cond,
+                    h=h,
+                    w=w,
+                    kv_cache=layer_cache,
+                )
 
         # Final global bottleneck attention block
         x_norm = self.norm(x)

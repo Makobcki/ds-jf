@@ -10,6 +10,38 @@ import torch.nn.functional as F
 from models.modules.kv_cache import KVCache
 
 
+def compute_2d_rope_freqs(
+    coords: torch.Tensor, head_dim: int, base: float = 10000.0
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Computes 2D Rotary Position Embedding frequencies."""
+    half_dim = head_dim // 2
+    x = coords[..., 0]
+    y = coords[..., 1]
+    inv_freq = 1.0 / (
+        base ** (torch.arange(0, half_dim, 2, dtype=torch.float32, device=coords.device) / half_dim)
+    )
+
+    freqs_x = x.unsqueeze(-1).float() * inv_freq
+    freqs_y = y.unsqueeze(-1).float() * inv_freq
+
+    freqs_x = torch.repeat_interleave(freqs_x, 2, dim=-1)
+    freqs_y = torch.repeat_interleave(freqs_y, 2, dim=-1)
+
+    freqs = torch.cat([freqs_x, freqs_y], dim=-1)
+    return freqs.cos().to(coords.dtype), freqs.sin().to(coords.dtype)
+
+
+def apply_rotary_emb(
+    x: torch.Tensor, freqs_cos: torch.Tensor, freqs_sin: torch.Tensor
+) -> torch.Tensor:
+    """Applies rotary embeddings to Q/K."""
+    freqs_cos = freqs_cos.unsqueeze(1)
+    freqs_sin = freqs_sin.unsqueeze(1)
+    x1, x2 = x[..., 0::2], x[..., 1::2]
+    x_rot = torch.stack([-x2, x1], dim=-1).flatten(-2)
+    return x * freqs_cos + x_rot * freqs_sin
+
+
 class CrossAttention(nn.Module):
     """Multi-Head Cross Attention between image latents and text embeddings."""
 
@@ -138,6 +170,7 @@ class FlashDenseAttention(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
+        coords: torch.Tensor | None = None,
         attn_mask: torch.Tensor | None = None,
         kv_cache: KVCache | None = None,
         pre_projected: bool = False,
@@ -149,6 +182,7 @@ class FlashDenseAttention(nn.Module):
                 within a single spatial block (typically block_size²=256).
             attn_mask: Optional attention mask of shape (B, num_heads, N, N)
                 or broadcastable. Additive mask (0 = attend, -inf = mask).
+            coords: Optional 2D coordinates of shape (B, N, 2) for 2D-RoPE.
             kv_cache: Optional stateful Key-Value cache.
             pre_projected: Whether input is already projected to QKV.
 
@@ -165,6 +199,12 @@ class FlashDenseAttention(nn.Module):
         q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
         k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
         v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+
+        # Apply 2D-RoPE if coordinates are provided
+        if coords is not None:
+            freqs_cos, freqs_sin = compute_2d_rope_freqs(coords, self.head_dim)
+            q = apply_rotary_emb(q, freqs_cos, freqs_sin)
+            k = apply_rotary_emb(k, freqs_cos, freqs_sin)
 
         if kv_cache is not None:
             k, v = kv_cache.update(k, v)
