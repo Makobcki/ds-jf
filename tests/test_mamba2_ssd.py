@@ -97,3 +97,71 @@ def test_forward_backward_numerical_correctness(ssd_inputs_2d):
     ):
         diff = (grad_b - grad_n).abs().max().item()
         assert diff < 2e-3, f"Gradient mismatch for {name}: max_diff={diff:.6e}"
+
+
+def naive_rnn_reference_2d(
+    x: torch.Tensor, dt: torch.Tensor, A: torch.Tensor, B: torch.Tensor, C: torch.Tensor
+) -> torch.Tensor:
+    """Strict recurrent formulation of the 4-way 2D scan."""
+    batch_size, H, W, n_heads, head_dim = x.shape
+    state_dim = B.shape[-1]
+
+    dt_soft = torch.nn.functional.softplus(dt)  # (B, H, W, n_heads)
+    A_neg = -torch.exp(A)  # (n_heads,)
+    dA = torch.exp(dt_soft * A_neg)  # (B, H, W, n_heads)
+    dB = B * dt_soft.unsqueeze(-1)  # (B, H, W, n_heads, state_dim)
+
+    # 1. Forward Horizontal (Left to Right)
+    y_fwd = torch.zeros_like(x)
+    h_fwd = torch.zeros(batch_size, H, n_heads, state_dim, head_dim, device=x.device, dtype=x.dtype)
+    for w in range(W):
+        dA_t = dA[:, :, w, :]
+        dB_t = dB[:, :, w, :, :]
+        x_t = x[:, :, w, :, :]
+        h_fwd = dA_t.unsqueeze(-1).unsqueeze(-1) * h_fwd + dB_t.unsqueeze(-1) * x_t.unsqueeze(-2)
+        y_fwd[:, :, w, :, :] = torch.einsum("bhnd,bhndp->bhnp", C[:, :, w, :, :], h_fwd)
+
+    # 2. Backward Horizontal (Right to Left)
+    y_bwd = torch.zeros_like(x)
+    h_bwd = torch.zeros(batch_size, H, n_heads, state_dim, head_dim, device=x.device, dtype=x.dtype)
+    for w in range(W - 1, -1, -1):
+        dA_t = dA[:, :, w, :]
+        dB_t = dB[:, :, w, :, :]
+        x_t = x[:, :, w, :, :]
+        h_bwd = dA_t.unsqueeze(-1).unsqueeze(-1) * h_bwd + dB_t.unsqueeze(-1) * x_t.unsqueeze(-2)
+        y_bwd[:, :, w, :, :] = torch.einsum("bhnd,bhndp->bhnp", C[:, :, w, :, :], h_bwd)
+
+    # 3. Forward Vertical (Top to Bottom)
+    y_dn = torch.zeros_like(x)
+    h_dn = torch.zeros(batch_size, W, n_heads, state_dim, head_dim, device=x.device, dtype=x.dtype)
+    for h in range(H):
+        dA_t = dA[:, h, :, :]
+        dB_t = dB[:, h, :, :, :]
+        x_t = x[:, h, :, :, :]
+        h_dn = dA_t.unsqueeze(-1).unsqueeze(-1) * h_dn + dB_t.unsqueeze(-1) * x_t.unsqueeze(-2)
+        y_dn[:, h, :, :, :] = torch.einsum("bwnd,bwndp->bwnp", C[:, h, :, :, :], h_dn)
+
+    # 4. Backward Vertical (Bottom to Top)
+    y_up = torch.zeros_like(x)
+    h_up = torch.zeros(batch_size, W, n_heads, state_dim, head_dim, device=x.device, dtype=x.dtype)
+    for h in range(H - 1, -1, -1):
+        dA_t = dA[:, h, :, :]
+        dB_t = dB[:, h, :, :, :]
+        x_t = x[:, h, :, :, :]
+        h_up = dA_t.unsqueeze(-1).unsqueeze(-1) * h_up + dB_t.unsqueeze(-1) * x_t.unsqueeze(-2)
+        y_up[:, h, :, :, :] = torch.einsum("bwnd,bwndp->bwnp", C[:, h, :, :, :], h_up)
+
+    return y_fwd + y_bwd + y_dn + y_up
+
+
+def test_mathematical_equivalence_to_rnn(ssd_inputs_2d):
+    """Verify 2D fused scan mathematically equals the strict RNN recurrence."""
+    x, dt, A, B, C = ssd_inputs_2d
+
+    out_fused = fused_2d_scan(x, dt, A, B, C)
+    out_rnn = naive_rnn_reference_2d(x, dt, A, B, C)
+
+    max_diff = (out_fused - out_rnn).abs().max().item()
+    # A tolerance of 1e-2 is used for strict RNN vs SSD due to compounding rounding
+    # differences between seq addition and matrix multiplication in float32/TF32.
+    assert max_diff < 1e-2, f"Mathematical deviation from RNN recurrence: {max_diff:.6e}"
