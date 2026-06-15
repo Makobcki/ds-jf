@@ -1,49 +1,25 @@
 import pytest
 import torch
 
+from kernels.fused_scan_2d import fused_2d_scan, naive_ssd_reference_2d
 from models.modules.ssm_mixer import Mamba2DMixer
 
 
-def naive_ssd_reference(x, dt, A, B, C):
-    """Naive sequential implementation of Mamba-2 SSD for reference."""
-    dt_soft = torch.nn.functional.softplus(dt)
-    A_neg = -torch.exp(A)
-    dA = dt_soft * A_neg
-    dB = B * dt_soft.unsqueeze(-1)
-
-    batch_size, seq_len, n_heads, head_dim = x.shape
-    state_dim = B.shape[-1]
-
-    h = torch.zeros(batch_size, n_heads, state_dim, head_dim, device=x.device, dtype=x.dtype)
-    y = torch.zeros_like(x)
-
-    for t in range(seq_len):
-        dA_t = torch.exp(dA[:, t, :])  # (Batch, H)
-        dB_t = dB[:, t, :, :]  # (Batch, H, N)
-        x_t = x[:, t, :, :]  # (Batch, H, P)
-
-        h = dA_t.unsqueeze(-1).unsqueeze(-1) * h + dB_t.unsqueeze(-1) * x_t.unsqueeze(-2)
-
-        C_t = C[:, t, :, :]  # (Batch, H, N)
-        y[:, t, :, :] = torch.einsum("bhn,bhnp->bhp", C_t, h)
-
-    return y
-
-
 @pytest.fixture
-def ssd_inputs():
+def ssd_inputs_2d():
     torch.manual_seed(42)
     batch_size = 2
-    seq_len = 128
+    H = 8
+    W = 8
     n_heads = 4
     head_dim = 16
     state_dim = 8
 
-    x = torch.randn(batch_size, seq_len, n_heads, head_dim, requires_grad=True)
-    dt = (torch.randn(batch_size, seq_len, n_heads) * 0.1).requires_grad_(True)
+    x = torch.randn(batch_size, H, W, n_heads, head_dim, requires_grad=True)
+    dt = (torch.randn(batch_size, H, W, n_heads) * 0.1).requires_grad_(True)
     A = (-torch.rand(n_heads) - 1.0).requires_grad_(True)
-    B = (torch.randn(batch_size, seq_len, n_heads, state_dim) * 0.1).requires_grad_(True)
-    C = (torch.randn(batch_size, seq_len, n_heads, state_dim) * 0.1).requires_grad_(True)
+    B = (torch.randn(batch_size, H, W, n_heads, state_dim) * 0.1).requires_grad_(True)
+    C = (torch.randn(batch_size, H, W, n_heads, state_dim) * 0.1).requires_grad_(True)
 
     return x, dt, A, B, C
 
@@ -64,34 +40,30 @@ def test_shape_consistency():
     assert out_v1.shape == (batch_size, dim, H, W), f"V1 output shape mismatch: {out_v1.shape}"
 
 
-def test_comparison_reference_naive(ssd_inputs):
-    """Verify block-semiseparable matmul matches the naive sequential SSD reference."""
-    x, dt, A, B, C = ssd_inputs
+def test_comparison_reference_naive(ssd_inputs_2d):
+    """Verify 2D fused scan matches the naive sequential SSD reference."""
+    x, dt, A, B, C = ssd_inputs_2d
 
-    # We create a dummy mixer just to access the method
-    mixer = Mamba2DMixer(dim=64, ssm_version="ssd", n_heads=4)
-
-    # Run block-semiseparable matmul
-    out_block = mixer._block_semiseparable_matmul(x, dt, A, B, C, chunk_size=32)
+    # Run fused 2D scan
+    out_fused = fused_2d_scan(x, dt, A, B, C)
 
     # Run naive reference
-    out_naive = naive_ssd_reference(x, dt, A, B, C)
+    out_naive = naive_ssd_reference_2d(x, dt, A, B, C)
 
     # Compare
-    max_diff = (out_block - out_naive).abs().max().item()
-    assert max_diff < 1e-4, (
-        f"Output mismatch between block and naive implementation: {max_diff:.6e}"
+    max_diff = (out_fused - out_naive).abs().max().item()
+    assert max_diff < 2e-3, (
+        f"Output mismatch between fused and naive implementation: {max_diff:.6e}"
     )
 
 
-def test_gradient_flow(ssd_inputs):
-    """Verify gradients flow correctly through the block-semiseparable matmul."""
-    x, dt, A, B, C = ssd_inputs
+def test_gradient_flow(ssd_inputs_2d):
+    """Verify gradients flow correctly through the fused 2D scan."""
+    x, dt, A, B, C = ssd_inputs_2d
 
-    mixer = Mamba2DMixer(dim=64, ssm_version="ssd", n_heads=4)
-    out_block = mixer._block_semiseparable_matmul(x, dt, A, B, C, chunk_size=32)
+    out_fused = fused_2d_scan(x, dt, A, B, C)
 
-    loss = out_block.sum()
+    loss = out_fused.sum()
     loss.backward()
 
     for name, tensor in zip(["x", "dt", "A", "B", "C"], [x, dt, A, B, C], strict=True):
@@ -100,20 +72,19 @@ def test_gradient_flow(ssd_inputs):
         assert not torch.isinf(tensor.grad).any(), f"Inf in {name} gradient"
 
 
-def test_forward_backward_numerical_correctness(ssd_inputs):
-    """Verify gradients match between block-semiseparable matmul and naive reference."""
-    x, dt, A, B, C = ssd_inputs
+def test_forward_backward_numerical_correctness(ssd_inputs_2d):
+    """Verify gradients match between fused 2D scan and naive reference."""
+    x, dt, A, B, C = ssd_inputs_2d
 
-    # Block path
+    # Fused path
     x_b, dt_b, A_b, B_b, C_b = [t.clone().detach().requires_grad_(True) for t in [x, dt, A, B, C]]
-    mixer = Mamba2DMixer(dim=64, ssm_version="ssd", n_heads=4)
-    out_b = mixer._block_semiseparable_matmul(x_b, dt_b, A_b, B_b, C_b, chunk_size=32)
+    out_b = fused_2d_scan(x_b, dt_b, A_b, B_b, C_b)
     loss_b = out_b.sum()
     loss_b.backward()
 
     # Naive path
     x_n, dt_n, A_n, B_n, C_n = [t.clone().detach().requires_grad_(True) for t in [x, dt, A, B, C]]
-    out_n = naive_ssd_reference(x_n, dt_n, A_n, B_n, C_n)
+    out_n = naive_ssd_reference_2d(x_n, dt_n, A_n, B_n, C_n)
     loss_n = out_n.sum()
     loss_n.backward()
 

@@ -94,106 +94,14 @@ class Mamba2DMixer(nn.Module):
         # Output projection
         self.out_proj = nn.Linear(self.inner_dim, dim, bias=False)
 
-    def _block_semiseparable_matmul(
-        self,
-        x: torch.Tensor,
-        dt: torch.Tensor,
-        A: torch.Tensor,
-        B: torch.Tensor,
-        C: torch.Tensor,
-        chunk_size: int = 64,
-    ) -> torch.Tensor:
-        """Block-semiseparable matrix multiplication for Mamba-2 SSD."""
-        batch_size, seq_len, n_heads, head_dim = x.shape
-        state_dim = B.shape[-1]
-
-        # Ensure dt is positive and compute transition matrices
-        dt_soft = nn.functional.softplus(dt)  # (B, L, H)
-        A_neg = -torch.exp(A)  # (H,)
-
-        # Discretize
-        dA = dt_soft * A_neg  # (B, L, H)
-        dB = B * dt_soft.unsqueeze(-1)  # (B, L, H, N)
-
-        pad_len = (chunk_size - (seq_len % chunk_size)) % chunk_size
-        if pad_len > 0:
-            x = torch.nn.functional.pad(x, (0, 0, 0, 0, 0, pad_len))
-            dA = torch.nn.functional.pad(dA, (0, 0, 0, pad_len))
-            dB = torch.nn.functional.pad(dB, (0, 0, 0, 0, 0, pad_len))
-            C = torch.nn.functional.pad(C, (0, 0, 0, 0, 0, pad_len))
-
-        _, padded_len, _, _ = x.shape
-        n_chunks = padded_len // chunk_size
-
-        x_c = x.view(batch_size, n_chunks, chunk_size, n_heads, head_dim)
-        dA_c = dA.view(batch_size, n_chunks, chunk_size, n_heads)
-        dB_c = dB.view(batch_size, n_chunks, chunk_size, n_heads, state_dim)
-        C_c = C.view(batch_size, n_chunks, chunk_size, n_heads, state_dim)
-
-        # Intra-chunk masks: mask[i, j] = exp(sum_{k=j+1}^i dA[k])
-        dA_cumsum = torch.cumsum(dA_c, dim=2)  # (B, n_chunks, chunk_size, H)
-        mask = dA_cumsum.unsqueeze(3) - dA_cumsum.unsqueeze(
-            2
-        )  # (B, n_chunks, chunk_size_i, chunk_size_j, H)
-
-        causal_mask = torch.tril(
-            torch.ones(chunk_size, chunk_size, device=mask.device, dtype=torch.bool)
-        )
-        causal_mask = causal_mask.view(1, 1, chunk_size, chunk_size, 1)
-        mask = torch.where(
-            causal_mask, torch.exp(mask), torch.tensor(0.0, device=mask.device, dtype=mask.dtype)
-        )
-
-        chunk_decay = torch.exp(dA_cumsum[:, :, -1, :])  # (B, n_chunks, H)
-        state = torch.zeros(
-            batch_size, n_heads, state_dim, head_dim, device=x.device, dtype=x.dtype
-        )
-        
-        Y_out = torch.zeros(
-            batch_size, n_chunks, chunk_size, n_heads, head_dim, device=x.device, dtype=x.dtype
-        )
-
-        for i in range(n_chunks):
-            # Intra-chunk for chunk i
-            dBx_i = dB_c[:, i].unsqueeze(-1) * x_c[:, i].unsqueeze(-2)  # (B, chunk_size, H, N, P)
-            h_intra_i = torch.einsum("blmh,bmhnp->blhnp", mask[:, i], dBx_i)
-            Y_intra_i = torch.einsum("blhn,blhnp->blhp", C_c[:, i], h_intra_i)
-
-            # Inter-chunk for chunk i
-            pos_decay = torch.exp(dA_cumsum[:, i, :, :])  # (B, chunk_size, H)
-            current_states = state.unsqueeze(1) * pos_decay.unsqueeze(-1).unsqueeze(-1)  # (B, chunk_size, H, N, P)
-            Y_inter_i = torch.einsum("blhn,blhnp->blhp", C_c[:, i], current_states)
-            
-            Y_out[:, i] = Y_intra_i + Y_inter_i
-            state = state * chunk_decay[:, i].unsqueeze(-1).unsqueeze(-1) + h_intra_i[:, -1]
-
-        Y = Y_out.view(batch_size, padded_len, n_heads, head_dim)
-        if pad_len > 0:
-            Y = Y[:, :seq_len]
-
-        return Y
-
     def _run_scan(self, x_flat: torch.Tensor) -> torch.Tensor:
-        """Helper to run either v1 parallel scan or Mamba-2 SSD."""
+        """Helper to run v1 parallel scan."""
         b, l1, l2, d = x_flat.shape
         x_batched = x_flat.view(b * l1, l2, d)
 
-        if self.ssm_version == "ssd":
-            proj = self.x_proj(x_batched)
-            B_proj, C_proj = torch.split(
-                proj, [self.n_heads * self.state_dim, self.n_heads * self.state_dim], dim=-1
-            )
-            B_proj = B_proj.view(b * l1, l2, self.n_heads, self.state_dim)
-            C_proj = C_proj.view(b * l1, l2, self.n_heads, self.state_dim)
-            dt = self.dt_proj(x_batched)
-            x_ssm = x_batched.view(b * l1, l2, self.n_heads, self.head_dim)
-
-            out_batched = self._block_semiseparable_matmul(x_ssm, dt, self.A_log, B_proj, C_proj)
-            out_batched = out_batched.view(b * l1, l2, d)
-        else:
-            proj = self.x_proj(x_batched)
-            dt = self.dt_proj(x_batched)
-            out_batched = self._associative_scan_1d(x_batched, dt, self.A_log, proj, proj)
+        proj = self.x_proj(x_batched)
+        dt = self.dt_proj(x_batched)
+        out_batched = self._associative_scan_1d(x_batched, dt, self.A_log, proj, proj)
 
         return out_batched.view(b, l1, l2, d)
 
@@ -295,62 +203,77 @@ class Mamba2DMixer(nn.Module):
         x_conv_out = nn.functional.silu(x_conv_out)  # Activation
 
         # 3. Parallel Scans (Horizontal, Vertical, and optionally Diagonal/Anti-Diagonal)
+        if self.ssm_version == "ssd":
+            from kernels.fused_scan_2d import fused_2d_scan
 
-        # Horizontal scan: (B, H, W, D) -> sequence length is W
-        x_flat_h = x_conv_out.permute(0, 2, 3, 1).contiguous()  # (B, H, W, inner_dim)
-        h_out = self._run_scan(x_flat_h)
+            x_grid = x_conv_out.permute(0, 2, 3, 1).contiguous()
+            proj = self.x_proj(x_grid)
+            B_proj, C_proj = torch.split(
+                proj, [self.n_heads * self.state_dim, self.n_heads * self.state_dim], dim=-1
+            )
+            B_proj = B_proj.view(batch_size, h, w, self.n_heads, self.state_dim)
+            C_proj = C_proj.view(batch_size, h, w, self.n_heads, self.state_dim)
+            dt = self.dt_proj(x_grid)
+            x_ssm = x_grid.view(batch_size, h, w, self.n_heads, self.head_dim)
 
-        # Vertical scan: (B, W, H, D) -> sequence length is H
-        x_flat_v = x_conv_out.permute(0, 3, 2, 1).contiguous()  # (B, W, H, inner_dim)
-        v_out = self._run_scan(x_flat_v)
-
-        # Diagonal and Anti-Diagonal scans if enabled
-        if self.scan_directions == 4:
-            # Diagonal scan: Shift left, then scan columns (sequence length is H)
-            x_flat_d = (
-                self._shift_grid(x_conv_out, "left").permute(0, 3, 2, 1).contiguous()
-            )  # (B, W, H, inner_dim)
-            d_out_flat = self._run_scan(x_flat_d)
-            d_out_grid = d_out_flat.permute(0, 3, 2, 1).contiguous()  # (B, C, H, W)
-            d_out = (
-                self._unshift_grid(d_out_grid, "left").permute(0, 2, 3, 1).contiguous()
-            )  # (B, H, W, C)
-
-            # Anti-Diagonal scan: Shift right, then scan columns (sequence length is H)
-            x_flat_ad = (
-                self._shift_grid(x_conv_out, "right").permute(0, 3, 2, 1).contiguous()
-            )  # (B, W, H, inner_dim)
-            ad_out_flat = self._run_scan(x_flat_ad)
-            ad_out_grid = ad_out_flat.permute(0, 3, 2, 1).contiguous()  # (B, C, H, W)
-            ad_out = (
-                self._unshift_grid(ad_out_grid, "right").permute(0, 2, 3, 1).contiguous()
-            )  # (B, H, W, C)
-
-        # 4. Combine scans based on routing weights
-        if routing_weights is not None:
-            num_routes = routing_weights.shape[-1]
-            if num_routes == 4 and self.scan_directions == 4:
-                h_out = h_out * routing_weights[:, 0].view(-1, 1, 1, 1)
-                v_out = v_out.permute(0, 2, 1, 3).contiguous() * routing_weights[:, 1].view(
-                    -1, 1, 1, 1
-                )
-                d_out = d_out * routing_weights[:, 2].view(-1, 1, 1, 1)
-                ad_out = ad_out * routing_weights[:, 3].view(-1, 1, 1, 1)
-                fused = h_out + v_out + d_out + ad_out
-            else:
-                # Fallback if routing weights has fewer routes
-                h_out = h_out * routing_weights[:, 0].view(-1, 1, 1, 1)
-                v_out = v_out.permute(0, 2, 1, 3).contiguous() * routing_weights[:, 1].view(
-                    -1, 1, 1, 1
-                )
-                fused = h_out + v_out
-                if self.scan_directions == 4:
-                    fused = fused + d_out + ad_out
+            fused = fused_2d_scan(x_ssm, dt, self.A_log, B_proj, C_proj)
+            fused = fused.view(batch_size, h, w, self.inner_dim)
         else:
+            # Horizontal scan: (B, H, W, D) -> sequence length is W
+            x_flat_h = x_conv_out.permute(0, 2, 3, 1).contiguous()  # (B, H, W, inner_dim)
+            h_out = self._run_scan(x_flat_h)
+
+            # Vertical scan: (B, W, H, D) -> sequence length is H
+            x_flat_v = x_conv_out.permute(0, 3, 2, 1).contiguous()  # (B, W, H, inner_dim)
+            v_out = self._run_scan(x_flat_v)
+
+            # Diagonal and Anti-Diagonal scans if enabled
             if self.scan_directions == 4:
-                fused = h_out + v_out.permute(0, 2, 1, 3).contiguous() + d_out + ad_out
+                # Diagonal scan: Shift left, then scan columns (sequence length is H)
+                x_flat_d = (
+                    self._shift_grid(x_conv_out, "left").permute(0, 3, 2, 1).contiguous()
+                )  # (B, W, H, inner_dim)
+                d_out_flat = self._run_scan(x_flat_d)
+                d_out_grid = d_out_flat.permute(0, 3, 2, 1).contiguous()  # (B, C, H, W)
+                d_out = (
+                    self._unshift_grid(d_out_grid, "left").permute(0, 2, 3, 1).contiguous()
+                )  # (B, H, W, C)
+
+                # Anti-Diagonal scan: Shift right, then scan columns (sequence length is H)
+                x_flat_ad = (
+                    self._shift_grid(x_conv_out, "right").permute(0, 3, 2, 1).contiguous()
+                )  # (B, W, H, inner_dim)
+                ad_out_flat = self._run_scan(x_flat_ad)
+                ad_out_grid = ad_out_flat.permute(0, 3, 2, 1).contiguous()  # (B, C, H, W)
+                ad_out = (
+                    self._unshift_grid(ad_out_grid, "right").permute(0, 2, 3, 1).contiguous()
+                )  # (B, H, W, C)
+
+            # 4. Combine scans based on routing weights
+            if routing_weights is not None:
+                num_routes = routing_weights.shape[-1]
+                if num_routes == 4 and self.scan_directions == 4:
+                    h_out = h_out * routing_weights[:, 0].view(-1, 1, 1, 1)
+                    v_out = v_out.permute(0, 2, 1, 3).contiguous() * routing_weights[:, 1].view(
+                        -1, 1, 1, 1
+                    )
+                    d_out = d_out * routing_weights[:, 2].view(-1, 1, 1, 1)
+                    ad_out = ad_out * routing_weights[:, 3].view(-1, 1, 1, 1)
+                    fused = h_out + v_out + d_out + ad_out
+                else:
+                    # Fallback if routing weights has fewer routes
+                    h_out = h_out * routing_weights[:, 0].view(-1, 1, 1, 1)
+                    v_out = v_out.permute(0, 2, 1, 3).contiguous() * routing_weights[:, 1].view(
+                        -1, 1, 1, 1
+                    )
+                    fused = h_out + v_out
+                    if self.scan_directions == 4:
+                        fused = fused + d_out + ad_out
             else:
-                fused = h_out + v_out.permute(0, 2, 1, 3).contiguous()
+                if self.scan_directions == 4:
+                    fused = h_out + v_out.permute(0, 2, 1, 3).contiguous() + d_out + ad_out
+                else:
+                    fused = h_out + v_out.permute(0, 2, 1, 3).contiguous()
 
         # Apply gate and output projection
         fused = fused * nn.functional.silu(gate)
