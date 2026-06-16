@@ -46,8 +46,9 @@ class ContinuousFlowMatching(nn.Module):
         # Warp t for broadcasting to match x1 dimensions
         t_broadcast = t.view(batch_size, *([1] * (x1.ndim - 1)))
 
-        # Compute straight-line interpolation path xt
-        xt = t_broadcast * x1 + (1 - (1 - self.sigma_min) * t_broadcast) * x0
+        # Compute straight-line interpolation path xt (Rectified Flow)
+        # mathematically aligned with target velocity u_t = x1 - x0
+        xt = t_broadcast * x1 + (1 - t_broadcast) * x0
 
         # Ground truth target velocity: u_t(x1, x0) = x1 - x0
         ut = x1 - x0
