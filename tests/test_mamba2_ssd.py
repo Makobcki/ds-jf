@@ -14,14 +14,16 @@ def ssd_inputs_2d():
     n_heads = 4
     head_dim = 16
     state_dim = 8
+    inner_dim = n_heads * head_dim
 
-    x = torch.randn(batch_size, H, W, n_heads, head_dim, requires_grad=True)
-    dt = (torch.randn(batch_size, H, W, n_heads) * 0.1).requires_grad_(True)
+    x = (torch.randn(batch_size, H, W, inner_dim) * 0.1).requires_grad_(True)
+    W_B = (torch.randn(n_heads, state_dim, inner_dim) * 0.1).requires_grad_(True)
+    W_C = (torch.randn(n_heads, state_dim, inner_dim) * 0.1).requires_grad_(True)
+    W_dt = (torch.randn(n_heads, inner_dim) * 0.1).requires_grad_(True)
+    dt_bias = (torch.randn(n_heads) * 0.1).requires_grad_(True)
     A = (-torch.rand(n_heads) - 1.0).requires_grad_(True)
-    B = (torch.randn(batch_size, H, W, n_heads, state_dim) * 0.1).requires_grad_(True)
-    C = (torch.randn(batch_size, H, W, n_heads, state_dim) * 0.1).requires_grad_(True)
 
-    return x, dt, A, B, C
+    return x, A, W_B, W_C, W_dt, dt_bias, head_dim
 
 
 def test_shape_consistency():
@@ -42,13 +44,13 @@ def test_shape_consistency():
 
 def test_comparison_reference_naive(ssd_inputs_2d):
     """Verify 2D fused scan matches the naive sequential SSD reference."""
-    x, dt, A, B, C = ssd_inputs_2d
+    x, A, W_B, W_C, W_dt, dt_bias, head_dim = ssd_inputs_2d
 
     # Run fused 2D scan
-    out_fused = fused_2d_scan(x, dt, A, B, C)
+    out_fused = fused_2d_scan(x, A, W_B, W_C, W_dt, dt_bias, head_dim)
 
     # Run naive reference
-    out_naive = naive_ssd_reference_2d(x, dt, A, B, C)
+    out_naive = naive_ssd_reference_2d(x, A, W_B, W_C, W_dt, dt_bias, head_dim)
 
     # Compare
     max_diff = (out_fused - out_naive).abs().max().item()
@@ -59,14 +61,16 @@ def test_comparison_reference_naive(ssd_inputs_2d):
 
 def test_gradient_flow(ssd_inputs_2d):
     """Verify gradients flow correctly through the fused 2D scan."""
-    x, dt, A, B, C = ssd_inputs_2d
+    x, A, W_B, W_C, W_dt, dt_bias, head_dim = ssd_inputs_2d
 
-    out_fused = fused_2d_scan(x, dt, A, B, C)
+    out_fused = fused_2d_scan(x, A, W_B, W_C, W_dt, dt_bias, head_dim)
 
     loss = out_fused.sum()
     loss.backward()
 
-    for name, tensor in zip(["x", "dt", "A", "B", "C"], [x, dt, A, B, C], strict=True):
+    for name, tensor in zip(
+        ["x", "A", "W_B", "W_C", "W_dt", "dt_bias"], [x, A, W_B, W_C, W_dt, dt_bias], strict=True
+    ):
         assert tensor.grad is not None, f"Gradient did not flow to {name}"
         assert not torch.isnan(tensor.grad).any(), f"NaN in {name} gradient"
         assert not torch.isinf(tensor.grad).any(), f"Inf in {name} gradient"
@@ -74,25 +78,29 @@ def test_gradient_flow(ssd_inputs_2d):
 
 def test_forward_backward_numerical_correctness(ssd_inputs_2d):
     """Verify gradients match between fused 2D scan and naive reference."""
-    x, dt, A, B, C = ssd_inputs_2d
+    x, A, W_B, W_C, W_dt, dt_bias, head_dim = ssd_inputs_2d
 
     # Fused path
-    x_b, dt_b, A_b, B_b, C_b = [t.clone().detach().requires_grad_(True) for t in [x, dt, A, B, C]]
-    out_b = fused_2d_scan(x_b, dt_b, A_b, B_b, C_b)
+    x_b, A_b, W_B_b, W_C_b, W_dt_b, dt_bias_b = [
+        t.clone().detach().requires_grad_(True) for t in [x, A, W_B, W_C, W_dt, dt_bias]
+    ]
+    out_b = fused_2d_scan(x_b, A_b, W_B_b, W_C_b, W_dt_b, dt_bias_b, head_dim)
     loss_b = out_b.sum()
     loss_b.backward()
 
     # Naive path
-    x_n, dt_n, A_n, B_n, C_n = [t.clone().detach().requires_grad_(True) for t in [x, dt, A, B, C]]
-    out_n = naive_ssd_reference_2d(x_n, dt_n, A_n, B_n, C_n)
+    x_n, A_n, W_B_n, W_C_n, W_dt_n, dt_bias_n = [
+        t.clone().detach().requires_grad_(True) for t in [x, A, W_B, W_C, W_dt, dt_bias]
+    ]
+    out_n = naive_ssd_reference_2d(x_n, A_n, W_B_n, W_C_n, W_dt_n, dt_bias_n, head_dim)
     loss_n = out_n.sum()
     loss_n.backward()
 
     # Compare gradients
     for name, grad_b, grad_n in zip(
-        ["x", "dt", "A", "B", "C"],
-        [x_b.grad, dt_b.grad, A_b.grad, B_b.grad, C_b.grad],
-        [x_n.grad, dt_n.grad, A_n.grad, B_n.grad, C_n.grad],
+        ["x", "A", "W_B", "W_C", "W_dt", "dt_bias"],
+        [x_b.grad, A_b.grad, W_B_b.grad, W_C_b.grad, W_dt_b.grad, dt_bias_b.grad],
+        [x_n.grad, A_n.grad, W_B_n.grad, W_C_n.grad, W_dt_n.grad, dt_bias_n.grad],
         strict=True,
     ):
         diff = (grad_b - grad_n).abs().max().item()
@@ -100,16 +108,32 @@ def test_forward_backward_numerical_correctness(ssd_inputs_2d):
 
 
 def naive_rnn_reference_2d(
-    x: torch.Tensor, dt: torch.Tensor, A: torch.Tensor, B: torch.Tensor, C: torch.Tensor
+    x: torch.Tensor,
+    A: torch.Tensor,
+    W_B: torch.Tensor,
+    W_C: torch.Tensor,
+    W_dt: torch.Tensor,
+    dt_bias: torch.Tensor | None,
+    head_dim: int,
 ) -> torch.Tensor:
     """Strict recurrent formulation of the 4-way 2D scan."""
-    batch_size, H, W, n_heads, head_dim = x.shape
-    state_dim = B.shape[-1]
+    batch_size, H, W, inner_dim = x.shape
+    n_heads, state_dim, _ = W_B.shape
+
+    B = torch.einsum("bhwd,nsd->bhwns", x, W_B)
+    C = torch.einsum("bhwd,nsd->bhwns", x, W_C)
+    dt = torch.einsum("bhwd,nd->bhwn", x, W_dt)
+    if dt_bias is not None:
+        dt += dt_bias
+
+    x_ssm = x.view(batch_size, H, W, n_heads, head_dim)
 
     dt_soft = torch.nn.functional.softplus(dt)  # (B, H, W, n_heads)
     A_neg = -torch.exp(A)  # (n_heads,)
     dA = torch.exp(dt_soft * A_neg)  # (B, H, W, n_heads)
     dB = B * dt_soft.unsqueeze(-1)  # (B, H, W, n_heads, state_dim)
+
+    x = x_ssm
 
     # 1. Forward Horizontal (Left to Right)
     y_fwd = torch.zeros_like(x)
@@ -156,10 +180,10 @@ def naive_rnn_reference_2d(
 
 def test_mathematical_equivalence_to_rnn(ssd_inputs_2d):
     """Verify 2D fused scan mathematically equals the strict RNN recurrence."""
-    x, dt, A, B, C = ssd_inputs_2d
+    x, A, W_B, W_C, W_dt, dt_bias, head_dim = ssd_inputs_2d
 
-    out_fused = fused_2d_scan(x, dt, A, B, C)
-    out_rnn = naive_rnn_reference_2d(x, dt, A, B, C)
+    out_fused = fused_2d_scan(x, A, W_B, W_C, W_dt, dt_bias, head_dim)
+    out_rnn = naive_rnn_reference_2d(x, A, W_B, W_C, W_dt, dt_bias, head_dim)
 
     max_diff = (out_fused - out_rnn).abs().max().item()
     # A tolerance of 1e-2 is used for strict RNN vs SSD due to compounding rounding

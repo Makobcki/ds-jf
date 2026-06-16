@@ -3,6 +3,8 @@
 import torch
 import torch.nn as nn
 
+from models.modules.quantized_linear import QuantizedLinear
+
 
 class Mamba2DMixer(nn.Module):
     """Mamba-2D State-Space Model Mixer for processing 2D token grids.
@@ -44,7 +46,7 @@ class Mamba2DMixer(nn.Module):
         self.ssm_version = ssm_version
 
         # Input projection
-        self.in_proj = nn.Linear(dim, self.inner_dim * 2, bias=False)
+        self.in_proj = QuantizedLinear(dim, self.inner_dim * 2, bias=False)
 
         # Local spatial convolutions (depthwise)
         self.conv2d = nn.Conv2d(
@@ -70,20 +72,22 @@ class Mamba2DMixer(nn.Module):
             self.A_log = nn.Parameter(torch.empty(self.n_heads))
             nn.init.uniform_(self.A_log, -2.0, -1.0)
 
-            # Low-rank delta projection
-            self.dt_proj = nn.Sequential(
-                nn.Linear(self.inner_dim, int(self.dt_rank), bias=False),
-                nn.Linear(int(self.dt_rank), int(self.n_heads), bias=True),
-            )
+            # Fused Discretization weights
+            self.W_B = nn.Parameter(torch.empty(self.n_heads, self.state_dim, self.inner_dim))
+            self.W_C = nn.Parameter(torch.empty(self.n_heads, self.state_dim, self.inner_dim))
+            self.W_dt = nn.Parameter(torch.empty(self.n_heads, self.inner_dim))
+            self.dt_bias = nn.Parameter(torch.empty(self.n_heads))
 
-            # x_proj generates B and C. In SSD, x_ssm is just the input itself (x_conv_out).
-            self.x_proj = nn.Linear(
-                self.inner_dim, int(self.n_heads) * self.state_dim * 2, bias=False
-            )
+            nn.init.kaiming_uniform_(self.W_B, a=math.sqrt(5))
+            nn.init.kaiming_uniform_(self.W_C, a=math.sqrt(5))
+            nn.init.kaiming_uniform_(self.W_dt, a=math.sqrt(5))
+            nn.init.zeros_(self.dt_bias)
         else:
             # State-Space parameters projection
-            self.x_proj = nn.Linear(self.inner_dim, self.state_dim * 2 + self.inner_dim, bias=False)
-            self.dt_proj = nn.Linear(self.inner_dim, self.inner_dim, bias=True)
+            self.x_proj = QuantizedLinear(
+                self.inner_dim, self.state_dim * 2 + self.inner_dim, bias=False
+            )
+            self.dt_proj = QuantizedLinear(self.inner_dim, self.inner_dim, bias=True)
 
             # A parameter (State transition matrix)
             self.A_log = nn.Parameter(
@@ -96,7 +100,7 @@ class Mamba2DMixer(nn.Module):
             )
 
         # Output projection
-        self.out_proj = nn.Linear(self.inner_dim, dim, bias=False)
+        self.out_proj = QuantizedLinear(self.inner_dim, dim, bias=False)
 
     def _run_scan(self, x_flat: torch.Tensor) -> torch.Tensor:
         """Helper to run v1 parallel scan."""
@@ -211,16 +215,17 @@ class Mamba2DMixer(nn.Module):
             from kernels.fused_scan_2d import fused_2d_scan
 
             x_grid = x_conv_out.permute(0, 2, 3, 1).contiguous()
-            proj = self.x_proj(x_grid)
-            B_proj, C_proj = torch.split(
-                proj, [self.n_heads * self.state_dim, self.n_heads * self.state_dim], dim=-1
-            )
-            B_proj = B_proj.view(batch_size, h, w, self.n_heads, self.state_dim)
-            C_proj = C_proj.view(batch_size, h, w, self.n_heads, self.state_dim)
-            dt = self.dt_proj(x_grid)
-            x_ssm = x_grid.view(batch_size, h, w, self.n_heads, self.head_dim)
 
-            fused = fused_2d_scan(x_ssm, dt, self.A_log, B_proj, C_proj)
+            # Fused discretization scan
+            fused = fused_2d_scan(
+                x=x_grid,
+                A=self.A_log,
+                W_B=self.W_B,
+                W_C=self.W_C,
+                W_dt=self.W_dt,
+                dt_bias=self.dt_bias,
+                head_dim=self.head_dim,
+            )
             fused = fused.view(batch_size, h, w, self.inner_dim)
         else:
             # Horizontal scan: (B, H, W, D) -> sequence length is W
