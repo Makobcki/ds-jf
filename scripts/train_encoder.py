@@ -5,6 +5,7 @@ import os
 import sys
 from pathlib import Path
 
+import bitsandbytes as bnb
 import numpy as np
 import torch
 from PIL import Image
@@ -156,7 +157,7 @@ def main() -> None:
             + list(contrastive_loss_fn.parameters())
         )
 
-    optimizer = torch.optim.AdamW(params_to_optimize, lr=args.lr)
+    optimizer = bnb.optim.AdamW8bit(params_to_optimize, lr=args.lr)  # type: ignore
 
     logger.info("Starting encoder training loop for %d epochs...", args.epochs)
     for epoch in range(args.epochs):

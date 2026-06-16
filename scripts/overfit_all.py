@@ -1,8 +1,8 @@
 import os
 
+import bitsandbytes as bnb
 import torch
 import torch.nn as nn
-import torch.optim as optim
 import yaml
 
 from models.backbones.jamba_2d import DualSpaceJambaFlow, Jamba2DBackbone
@@ -63,7 +63,7 @@ def main() -> None:
     )
 
     # 4. Training loop
-    optimizer = optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+    optimizer = bnb.optim.AdamW8bit(model.parameters(), lr=1e-3, weight_decay=1e-4)  # type: ignore
     mse_loss = nn.MSELoss()
     sigma_min = 1e-4
 

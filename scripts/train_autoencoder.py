@@ -1,10 +1,10 @@
 import os
 from pathlib import Path
 
+import bitsandbytes as bnb
 import numpy as np
 import torch
 import torch.nn as nn
-import torch.optim as optim
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 
@@ -52,7 +52,9 @@ def main() -> None:
     encoder.to(device)
     decoder.to(device)
 
-    optimizer = optim.AdamW(list(encoder.parameters()) + list(decoder.parameters()), lr=1e-3)
+    optimizer = bnb.optim.AdamW8bit(
+        list(encoder.parameters()) + list(decoder.parameters()), lr=1e-3
+    )  # type: ignore
     mse_loss = nn.MSELoss()
 
     epochs = 200

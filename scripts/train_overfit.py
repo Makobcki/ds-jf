@@ -2,10 +2,10 @@ import gc
 import json
 from pathlib import Path
 
+import bitsandbytes as bnb
 import numpy as np
 import torch
 import torch.nn as nn
-import torch.optim as optim
 from PIL import Image
 
 from models.backbones.decoder import LatentDecoder
@@ -63,7 +63,9 @@ def main() -> None:
     print("Training autoencoder...")
     encoder = UnifiedDualHeadEncoder(spatial_dim=16).to(device)
     decoder = LatentDecoder(spatial_dim=16).to(device)
-    ae_optimizer = optim.AdamW(list(encoder.parameters()) + list(decoder.parameters()), lr=3e-4)
+    ae_optimizer = bnb.optim.AdamW8bit(
+        list(encoder.parameters()) + list(decoder.parameters()), lr=3e-4
+    )  # type: ignore
     mse_loss = nn.MSELoss()
 
     encoder.train()
@@ -151,7 +153,7 @@ def main() -> None:
     backbone.use_checkpoint = False  # type: ignore
 
     model = DualSpaceJambaFlow(backbone=backbone, latent_channels=16).to(device)
-    optimizer = optim.AdamW(model.parameters(), lr=5e-4)
+    optimizer = bnb.optim.AdamW8bit(model.parameters(), lr=5e-4)  # type: ignore
     sigma_min = 1e-4
 
     # We overfit on the first image (index 0)

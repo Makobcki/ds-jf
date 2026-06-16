@@ -241,7 +241,7 @@ class BaseFlowTrainer:
 
                 if self.global_step % self.log_interval == 0:
                     step_time = time.perf_counter() - step_start_time
-                    avg = accum_loss.item() / self.gradient_accumulation_steps
+                    avg = float(accum_loss) / self.gradient_accumulation_steps
                     logger.info(
                         "Step %d | loss=%.4f | lr=%.2e | step_time=%.3fs",
                         self.global_step,
@@ -250,7 +250,7 @@ class BaseFlowTrainer:
                         step_time,
                     )
 
-                total_loss += accum_loss.item()
+                total_loss += float(accum_loss)
                 accum_loss = 0.0
                 num_batches += 1
 
@@ -270,7 +270,7 @@ class BaseFlowTrainer:
                 self.lr_scheduler.step()
 
             self.global_step += 1
-            total_loss += accum_loss.item()
+            total_loss += float(accum_loss)
             num_batches += 1
 
             if self.profiler is not None:

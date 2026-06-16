@@ -205,8 +205,8 @@ def main() -> None:
         elif precision == "fp16":
             pipeline = pipeline.to(dtype=torch.float16)
 
-        optimizer = bnb.optim.AdamW8bit(
-            pipeline.parameters(), lr=float(train_cfg["training"]["learning_rate"]), fused=True
+        optimizer = bnb.optim.AdamW8bit(  # type: ignore
+            pipeline.parameters(), lr=float(train_cfg["training"]["learning_rate"])
         )
 
         from training.optim.scheduler import get_lr_scheduler
@@ -316,11 +316,11 @@ def main() -> None:
             teacher_model = teacher_model.to(dtype=torch.float16)
 
         discriminator = PatchDiscriminator(in_channels=16)
-        optimizer = bnb.optim.AdamW8bit(
-            model.parameters(), lr=float(train_cfg["training"]["learning_rate"]), fused=True
+        optimizer = bnb.optim.AdamW8bit(  # type: ignore
+            model.parameters(), lr=float(train_cfg["training"]["learning_rate"])
         )
-        optimizer_d = bnb.optim.AdamW8bit(
-            discriminator.parameters(), lr=float(train_cfg["training"]["learning_rate"]), fused=True
+        optimizer_d = bnb.optim.AdamW8bit(  # type: ignore
+            discriminator.parameters(), lr=float(train_cfg["training"]["learning_rate"])
         )
 
         from training.optim.scheduler import get_lr_scheduler
@@ -412,8 +412,8 @@ def main() -> None:
                     start_epoch = int(match.group(1))
             logger.info("Resumed training at epoch %d", start_epoch)
 
-        optimizer = bnb.optim.AdamW8bit(
-            model.parameters(), lr=float(train_cfg["training"]["learning_rate"]), fused=True
+        optimizer = bnb.optim.AdamW8bit(  # type: ignore
+            model.parameters(), lr=float(train_cfg["training"]["learning_rate"])
         )
 
         from training.optim.scheduler import get_lr_scheduler

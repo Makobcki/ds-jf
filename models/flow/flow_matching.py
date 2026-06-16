@@ -68,7 +68,7 @@ class ContinuousFlowMatching(nn.Module):
                 gamma = ot.emd(a, b, C)
 
                 # pi[j] is the index of x0 that optimally matches x1[j]
-                pi = gamma.argmax(axis=0)
+                pi = gamma.argmax(axis=0)  # type: ignore
 
                 # Align noise x0 to target x1
                 x0 = x0[pi]

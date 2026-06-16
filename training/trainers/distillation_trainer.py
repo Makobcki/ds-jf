@@ -314,8 +314,8 @@ class DistillationTrainer:
 
                 if self.global_step % self.log_interval == 0:
                     step_time = time.perf_counter() - step_start_time
-                    avg_g = accum_g_loss.item() / self.gradient_accumulation_steps
-                    avg_d = accum_d_loss.item() / self.gradient_accumulation_steps
+                    avg_g = float(accum_g_loss) / self.gradient_accumulation_steps
+                    avg_d = float(accum_d_loss) / self.gradient_accumulation_steps
                     logger.info(
                         "Step %d | g_loss=%.4f | d_loss=%.4f | lr=%.2e | step_time=%.3fs",
                         self.global_step,
@@ -325,8 +325,8 @@ class DistillationTrainer:
                         step_time,
                     )
 
-                total_g_loss += accum_g_loss.item()
-                total_d_loss += accum_d_loss.item()
+                total_g_loss += float(accum_g_loss)
+                total_d_loss += float(accum_d_loss)
                 accum_g_loss = 0.0
                 accum_d_loss = 0.0
                 num_batches += 1
@@ -350,8 +350,8 @@ class DistillationTrainer:
                 self.lr_scheduler.step()
 
             self.global_step += 1
-            total_g_loss += accum_g_loss.item()
-            total_d_loss += accum_d_loss.item()
+            total_g_loss += float(accum_g_loss)
+            total_d_loss += float(accum_d_loss)
             num_batches += 1
 
             if self.profiler is not None:

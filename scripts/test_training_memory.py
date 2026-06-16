@@ -1,3 +1,4 @@
+import bitsandbytes as bnb
 import torch
 
 from models.backbones.jamba_2d import DualSpaceJambaFlow, Jamba2DBackbone
@@ -28,7 +29,7 @@ def measure_real_training_vram(
     model = model.to(device="cuda", dtype=torch.bfloat16)
 
     # Init optimizer (AdamW allocates state tensors during step())
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4)
+    optimizer = bnb.optim.AdamW8bit(model.parameters(), lr=1e-4)  # type: ignore
 
     # Input data
     x = torch.randn(
