@@ -54,3 +54,8 @@ checkpoints/
 # Latent and text cache
 data/cache/
 
+
+# Scratch and tests
+scratch/
+scratch_*.py
+run.log

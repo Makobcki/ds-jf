@@ -39,7 +39,17 @@ class SpatialAdaLNZero(nn.Module):
 
     def forward(
         self, coords: torch.Tensor, cond_emb: torch.Tensor | None = None
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+    ]:
         """Forward pass for the Spatial AdaLN-Zero normalization.
 
         Args:
@@ -62,6 +72,48 @@ class SpatialAdaLNZero(nn.Module):
         )
 
         return scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s
+
+
+@torch.compile
+def fused_adaln_proj(
+    x: torch.Tensor,
+    coords: torch.Tensor,
+    cond_emb: torch.Tensor | None,
+    modulation_proj: nn.Sequential,
+    cond_proj: nn.Sequential,
+    weight: torch.Tensor,
+    bias: torch.Tensor | None = None,
+) -> tuple[
+    torch.Tensor,
+    tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+    ],
+]:
+    """Fuses AdaLN-Zero parameter calculation, application, and first linear projection.
+
+    Reduces memory bandwidth by calculating Spatial AdaLN-Zero maps and applying them
+    jointly with the input linear projection inside a compiled graph computation.
+    """
+    params = modulation_proj(coords)
+    if cond_emb is not None:
+        params = params + cond_proj(cond_emb).unsqueeze(1)
+
+    scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = params.chunk(
+        9, dim=-1
+    )
+
+    x_norm = x * (1 + scale_a) + shift_a
+    qkv = torch.nn.functional.linear(x_norm, weight, bias)
+
+    return qkv, (scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s)
 
 
 class Jamba2DBlock(nn.Module):
@@ -241,22 +293,20 @@ class Jamba2DBlock(nn.Module):
             h = w = grid_dim
 
         # 1. Normalization & Spatial Modulation parameters using AdaLN-Zero
-        scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = (
-            self.spatial_norm(coords, cond_emb)
-        )
-
-        # 2. Local Dense Attention within blocks
-        # Use custom fused kernel to perform normalization and weight modulation in SRAM
-        from kernels.fused_ops import fused_adaln_zero_mamba_first_layer
-
-        x_attn_in = fused_adaln_zero_mamba_first_layer(
+        # and 2. Local Dense Attention within blocks
+        qkv, chunks = fused_adaln_proj(
             x,
-            scale_a,
-            shift_a,
-            torch.ones_like(scale_a),
+            coords,
+            cond_emb,
+            self.spatial_norm.modulation_proj,
+            self.spatial_norm.cond_proj,
+            self.local_attn.in_proj.weight,
+            self.local_attn.in_proj.bias,
         )
+        scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = chunks
+
         # Segment into blocks with optional shift
-        blocks, h_padded, w_padded = self._block_segment(x_attn_in, h, w)
+        blocks, h_padded, w_padded = self._block_segment(qkv, h, w)
         coords_blocks, _, _ = self._block_segment(coords, h, w)
 
         attn_mask = None
@@ -322,7 +372,7 @@ class Jamba2DBlock(nn.Module):
             blocks,
             coords=coords_blocks,
             kv_cache=kv_cache,
-            pre_projected=False,
+            pre_projected=True,
             attn_mask=attn_mask,
             grid_dim=(h, w),
         )
@@ -339,6 +389,8 @@ class Jamba2DBlock(nn.Module):
 
         # 3. Inter-block SSM scanning
         # Use custom fused kernel to perform normalization and weight modulation for SSM
+        from kernels.fused_ops import fused_adaln_zero_mamba_first_layer
+
         x_ssm_in = fused_adaln_zero_mamba_first_layer(x, scale_s, shift_s, torch.ones_like(scale_s))
         # SSM mixer expects (B, C, H, W)
         x_ssm_grid = x_ssm_in.view(batch_size, h, w, dim).permute(0, 3, 1, 2).contiguous()

@@ -49,8 +49,8 @@ class ContinuousFlowMatching(nn.Module):
         # Compute straight-line interpolation path xt
         xt = t_broadcast * x1 + (1 - (1 - self.sigma_min) * t_broadcast) * x0
 
-        # Ground truth target velocity: u_t(x1, x0) = x1 - (1 - sigma_min) * x0
-        ut = x1 - (1 - self.sigma_min) * x0
+        # Ground truth target velocity: u_t(x1, x0) = x1 - x0
+        ut = x1 - x0
 
         # Predict velocity fields vt
         vt = model(xt, t, cond, **kwargs)
@@ -150,39 +150,47 @@ class HeunODESolver:
         Returns:
             Final state after integration.
         """
-        xt = x0.clone()
-        dt = 1.0 / self.steps
-        step_dir = -dt if reverse else dt
-
-        t_seq = torch.linspace(0.0, 1.0, self.steps + 1, device=x0.device, dtype=x0.dtype)
+        x0_orig_dtype = x0.dtype
         if reverse:
-            t_seq = t_seq.flip(0)
+            x0 = x0.to(torch.bfloat16)
+            ctx = torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+        else:
+            ctx = contextlib.nullcontext()
 
-        for i in range(self.steps):
-            t_curr = t_seq[i]
-            t_next = t_seq[i + 1]
+        with ctx:
+            xt = x0.clone()
+            dt = 1.0 / self.steps
+            step_dir = -dt if reverse else dt
 
-            t_curr_tensor = torch.full((x0.shape[0],), t_curr, device=x0.device, dtype=x0.dtype)
-            t_next_tensor = torch.full((x0.shape[0],), t_next, device=x0.device, dtype=x0.dtype)
+            t_seq = torch.linspace(0.0, 1.0, self.steps + 1, device=x0.device, dtype=x0.dtype)
+            if reverse:
+                t_seq = t_seq.flip(0)
 
-            if torch.compiler.is_compiling() or hasattr(
-                torch.compiler, "cudagraph_mark_step_begin"
-            ):
-                with contextlib.suppress(Exception):
-                    torch.compiler.cudagraph_mark_step_begin()
+            for i in range(self.steps):
+                t_curr = t_seq[i]
+                t_next = t_seq[i + 1]
 
-            # Predictor step
-            vt_curr = model(xt, t_curr_tensor, cond, **kwargs)
-            x_pred = xt + step_dir * vt_curr
+                t_curr_tensor = torch.full((x0.shape[0],), t_curr, device=x0.device, dtype=x0.dtype)
+                t_next_tensor = torch.full((x0.shape[0],), t_next, device=x0.device, dtype=x0.dtype)
 
-            if torch.compiler.is_compiling() or hasattr(
-                torch.compiler, "cudagraph_mark_step_begin"
-            ):
-                with contextlib.suppress(Exception):
-                    torch.compiler.cudagraph_mark_step_begin()
+                if torch.compiler.is_compiling() or hasattr(
+                    torch.compiler, "cudagraph_mark_step_begin"
+                ):
+                    with contextlib.suppress(Exception):
+                        torch.compiler.cudagraph_mark_step_begin()
 
-            # Corrector step
-            vt_next = model(x_pred, t_next_tensor, cond, **kwargs)
-            xt = xt + step_dir * 0.5 * (vt_curr + vt_next)
+                # Predictor step
+                vt_curr = model(xt, t_curr_tensor, cond, **kwargs)
+                x_pred = xt + step_dir * vt_curr
 
-        return xt
+                if torch.compiler.is_compiling() or hasattr(
+                    torch.compiler, "cudagraph_mark_step_begin"
+                ):
+                    with contextlib.suppress(Exception):
+                        torch.compiler.cudagraph_mark_step_begin()
+
+                # Corrector step
+                vt_next = model(x_pred, t_next_tensor, cond, **kwargs)
+                xt = xt + step_dir * 0.5 * (vt_curr + vt_next)
+
+            return xt.to(x0_orig_dtype)

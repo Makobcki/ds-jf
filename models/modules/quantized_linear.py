@@ -55,6 +55,7 @@ class QuantizedLinear(nn.Module):
         bias: bool = True,
         precision: str = "NVFP8",
         activation_precision: str = "MXFP8",
+        group_size: int = 16,
     ) -> None:
         """Initializes the QuantizedLinear layer.
 
@@ -67,6 +68,7 @@ class QuantizedLinear(nn.Module):
                 - ``"NVFP4"``: Legacy mode — uses ``fused_dequant_gemm`` kernel.
                 - ``"BF16"``: No quantization, use standard BF16 linear.
             activation_precision: Target precision for activations.
+            group_size: Size of the group for NVFP4 scaling.
         """
         super().__init__()
         self.in_features = in_features
@@ -96,7 +98,7 @@ class QuantizedLinear(nn.Module):
             self.use_nvfp4 = precision == "NVFP4"
             if self.use_nvfp4:
                 # Ensure group_size cleanly divides in_features
-                self.group_size = 128 if in_features % 128 == 0 else in_features
+                self.group_size = group_size
                 # packed weights: uint8, shape (out_features, in_features // 2)
                 self.weight_packed = nn.Parameter(
                     torch.empty(out_features, in_features // 2, dtype=torch.uint8),
