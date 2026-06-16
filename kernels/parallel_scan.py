@@ -312,7 +312,7 @@ class FusedMambaScan1DFunction(torch.autograd.Function):
             D,
             N,
             BLOCK_N=BLOCK_N,
-            CHUNK_SIZE=CHUNK_SIZE,
+            CHUNK_SIZE=CHUNK_SIZE,  # type: ignore
             num_chunks=num_chunks,
         )
 
@@ -341,7 +341,7 @@ class FusedMambaScan1DFunction(torch.autograd.Function):
             D,
             N,
             BLOCK_N=BLOCK_N,
-            CHUNK_SIZE=CHUNK_SIZE,
+            CHUNK_SIZE=CHUNK_SIZE,  # type: ignore
             num_chunks=num_chunks,
         )
 

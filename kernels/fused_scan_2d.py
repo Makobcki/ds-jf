@@ -790,8 +790,8 @@ class Fused2DScanFunction(torch.autograd.Function):
             BLOCK_W=BLOCK_W,
             BLOCK_N=BLOCK_N,
             BLOCK_P=BLOCK_P,
-            BLOCK_D=BLOCK_D,
-            HAS_DT_BIAS=dt_bias is not None,
+            BLOCK_D=BLOCK_D,  # type: ignore
+            HAS_DT_BIAS=dt_bias is not None,  # type: ignore
         )
         return y
 
@@ -869,8 +869,8 @@ class Fused2DScanFunction(torch.autograd.Function):
             BLOCK_W=BLOCK_W,
             BLOCK_N=BLOCK_N,
             BLOCK_P=BLOCK_P,
-            BLOCK_D=BLOCK_D,
-            HAS_DT_BIAS=dt_bias is not None,
+            BLOCK_D=BLOCK_D,  # type: ignore
+            HAS_DT_BIAS=dt_bias is not None,  # type: ignore
         )
 
         return grad_x, grad_A, grad_W_B, grad_W_C, grad_W_dt, grad_dt_bias, None
