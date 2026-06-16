@@ -1,0 +1,20 @@
+training:
+  batch_size: 1
+  distillation:
+    adversarial_weight: 0.1
+    mse_weight: 1.0
+    num_steps: 4
+    perceptual_weight: 0.5
+    teacher_model_path: checkpoints/teacher_flow_matching
+  flow_matching:
+    path_type: linear
+    sigma_min: 0.0001
+  grad_clip: 1.0
+  learning_rate: 0.0001
+  num_epochs: 2
+  precision: bf16
+  reward_tuning:
+    dpo_beta: 0.1
+    enabled: false
+    reward_model: ImageReward
+    reward_weight: 0.05

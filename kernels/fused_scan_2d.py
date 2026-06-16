@@ -1,3 +1,5 @@
+import typing
+
 # ruff: noqa: ANN001, ANN201, ANN202, ANN205
 import torch
 import triton
@@ -239,7 +241,7 @@ def naive_ssd_reference_2d(
 class Fused2DScanFunction(torch.autograd.Function):
     @staticmethod
     def forward(
-        ctx: torch.Any,
+        ctx: typing.Any,
         x: torch.Tensor,
         dt: torch.Tensor,
         A: torch.Tensor,
@@ -266,7 +268,7 @@ class Fused2DScanFunction(torch.autograd.Function):
 
         grid = (batch_size, n_heads)
 
-        _fused_2d_scan_kernel[grid](
+        _fused_2d_scan_kernel[grid](  # type: ignore
             x,
             dt,
             A,
@@ -310,7 +312,7 @@ class Fused2DScanFunction(torch.autograd.Function):
 
     @staticmethod
     def backward(
-        ctx: torch.Any, grad_y: torch.Tensor
+        ctx: typing.Any, grad_y: torch.Tensor
     ) -> tuple[
         torch.Tensor | None,
         torch.Tensor | None,

@@ -101,17 +101,17 @@ def apply_quantization(model: nn.Module, quant_config: dict[str, Any]) -> nn.Mod
         # Copy existing weights and biases (if any have been initialized/loaded)
         with torch.no_grad():
             if use_te:
-                quantized_layer.weight.copy_(module.weight)
+                quantized_layer.weight.copy_(module.weight)  # type: ignore
             elif quantized_layer.use_fp8:
                 # QuantizedLinear manages its own master FP32 weight in FP8 mode
-                quantized_layer.weight.copy_(module.weight)
+                quantized_layer.weight.copy_(module.weight)  # type: ignore
             else:
                 # legacy/NVFP4 paths
                 if hasattr(quantized_layer, "weight"):
-                    quantized_layer.weight.copy_(module.weight)
+                    quantized_layer.weight.copy_(module.weight)  # type: ignore
 
             if module.bias is not None:
-                quantized_layer.bias.copy_(module.bias)
+                quantized_layer.bias.copy_(module.bias)  # type: ignore
 
         # To replace the module in the tree, we need its parent and its local name
         parent_name = name.rpartition(".")[0]

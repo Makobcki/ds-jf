@@ -130,12 +130,15 @@ class DistillationTrainer:
 
     def _get_student_backbone(self) -> nn.Module:
         if self._is_pipeline_mode():
+            assert self.student_pipeline is not None
             return self.student_pipeline.backbone
+        assert self.student is not None
         return self.student
 
     def _get_teacher_backbone(self) -> nn.Module:
         if self.teacher_pipeline is not None:
             return self.teacher_pipeline.backbone
+        assert self.teacher is not None
         return self.teacher
 
     def _compute_step_losses(
@@ -148,7 +151,14 @@ class DistillationTrainer:
         Returns:
             Tuple of (d_loss, g_loss, metrics_dict).
         """
+        assert self.discriminator is not None
+        assert self.adv_loss is not None
+        assert self.solver is not None
+        assert self.perceptual_loss is not None
+        assert self.reward_loss is not None
+
         if self._is_pipeline_mode():
+            assert self.student_pipeline is not None
             images_or_latents = batch.get("images", batch.get("latents"))
             if images_or_latents is None:
                 raise KeyError("Batch must contain 'images' or 'latents' key.")
@@ -214,8 +224,14 @@ class DistillationTrainer:
         Returns:
             Dictionary with average losses for the epoch.
         """
+        assert self.dataloader is not None
+        assert self.optimizer_g is not None
+        assert self.optimizer_d is not None
+        assert self.student is not None
+        assert self.discriminator is not None
+
         if hasattr(self.dataloader, "sampler") and hasattr(self.dataloader.sampler, "set_epoch"):
-            self.dataloader.sampler.set_epoch(epoch)
+            self.dataloader.sampler.set_epoch(epoch)  # type: ignore
 
         self.student.train()
         self.discriminator.train()

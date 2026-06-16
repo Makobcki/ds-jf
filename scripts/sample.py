@@ -84,7 +84,7 @@ def main() -> None:
 
     logger.info("Loading generator model checkpoint from %s...", args.checkpoint)
     checkpoint_state = torch.load(args.checkpoint, map_location="cpu")
-    
+
     # Map old keys to new keys for backwards compatibility
     new_state = {}
     for k, v in checkpoint_state.items():
@@ -93,7 +93,7 @@ def main() -> None:
         if "in_proj_bias" in k:
             k = k.replace("in_proj_bias", "in_proj.bias")
         new_state[k] = v
-        
+
     model.load_state_dict(new_state, strict=False)
 
     # Determine parameter precision
@@ -116,7 +116,7 @@ def main() -> None:
     model_name = "laion/CLIP-ViT-H-14-laion2B-s32B-b79K"
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     text_encoder = CLIPTextModel.from_pretrained(model_name)
-    text_encoder.to(device)
+    text_encoder.to(device)  # type: ignore
     text_encoder.eval()
 
     inputs = tokenizer(

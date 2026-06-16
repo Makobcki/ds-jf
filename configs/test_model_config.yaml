@@ -1,0 +1,29 @@
+model:
+  attention:
+    compression_ratio: 2
+    head_dim: 32
+    linear_attention: true
+    num_heads: 4
+  block_size: 8
+  dimension: 128
+  name: ds-jf-test-tiny
+  num_layers: 2
+  quantization:
+    activation_precision: BF16
+    kv_cache_precision: BF16
+    weight_precision: BF16
+    whitelist_layers:
+    - embedding
+    - norm
+    - time_projection
+    - first_denoise
+    - last_denoise
+  routing:
+    gumbel_temperature: 1.0
+    num_routes: 4
+    sparsity_factor: 0.1
+  ssm_mixer:
+    d_conv: 2
+    expand: 2
+    scan_directions: 4
+    state_dim: 16

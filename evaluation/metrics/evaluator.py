@@ -2,6 +2,7 @@
 
 import math
 import os
+import typing
 
 import numpy as np
 import torch
@@ -27,16 +28,16 @@ class MultiDimensionalEvaluator:
             device: Computing device.
         """
         self.device = device
-        self.clip_model = None
-        self.clip_processor = None
+        self.clip_model: typing.Any = None
+        self.clip_processor: typing.Any = None
         self.is_offline = False
 
         # Attempt to load CLIP model from Hugging Face
         if CLIPModel is not None and CLIPProcessor is not None:
             try:
-                self.clip_model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32").to(
-                    self.device
-                )
+                self.clip_model = typing.cast(
+                    torch.nn.Module, CLIPModel.from_pretrained("openai/clip-vit-base-patch32")
+                ).to(self.device)
                 self.clip_processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
                 self.clip_model.eval()
             except Exception:

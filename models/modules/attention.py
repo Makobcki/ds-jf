@@ -475,7 +475,8 @@ class RingAttention(nn.Module):
                     dist.isend(curr_v, dst=next_rank, group=group),
                 ]
                 for req in reqs:
-                    req.wait()
+                    if req is not None:
+                        req.wait()
 
                 curr_k = next_k
                 curr_v = next_v

@@ -58,7 +58,7 @@ class LearnedScanRouter(nn.Module):
             # Compute Load Balancing Loss to prevent route collapse
             probs = F.softmax(logits, dim=-1)
             mean_probs = probs.mean(dim=0)
-            self.load_balancing_loss = self.num_routes * torch.sum(mean_probs ** 2) - 1.0
+            self.load_balancing_loss = self.num_routes * torch.sum(mean_probs**2) - 1.0
         else:
             self.load_balancing_loss = 0.0
 

@@ -52,7 +52,7 @@ def _save_checkpoint(
     path: str,
     model: torch.nn.Module,
     optimizer: torch.optim.Optimizer,
-    scheduler: object | None,
+    scheduler: Any,
     epoch: int,
     global_step: int,
     best_loss: float,
@@ -88,7 +88,7 @@ def _load_checkpoint(
     path: str,
     model: torch.nn.Module,
     optimizer: torch.optim.Optimizer,
-    scheduler: object | None = None,
+    scheduler: Any = None,
 ) -> dict:
     """Loads a training checkpoint.
 

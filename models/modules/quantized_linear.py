@@ -19,6 +19,7 @@ Compute path (forward):
 from __future__ import annotations
 
 import math
+import typing
 
 import torch
 import torch.nn as nn
@@ -171,7 +172,7 @@ class QuantizedLinear(nn.Module):
         out_dtype = torch.bfloat16 if x.is_cuda else torch.float32
 
         # Use dynamic_fp8_linear which handles quantize → GEMM → dequantize
-        out = dynamic_fp8_linear(
+        out = typing.cast(typing.Callable[..., torch.Tensor], dynamic_fp8_linear)(
             x,
             self.weight,
             bias=self.bias,

@@ -60,7 +60,9 @@ class Mamba2DMixer(nn.Module):
             import math
 
             self.dt_rank = math.ceil(self.dim / 16) if dt_rank == "auto" else dt_rank
-            self.n_heads = self.inner_dim // self.state_dim if n_heads == "auto" else n_heads
+            self.n_heads: int = (
+                self.inner_dim // self.state_dim if n_heads == "auto" else int(n_heads)
+            )
             self.head_dim = self.inner_dim // self.n_heads
             assert self.inner_dim % self.n_heads == 0, "inner_dim must be divisible by n_heads"
 
@@ -70,12 +72,14 @@ class Mamba2DMixer(nn.Module):
 
             # Low-rank delta projection
             self.dt_proj = nn.Sequential(
-                nn.Linear(self.inner_dim, self.dt_rank, bias=False),
-                nn.Linear(self.dt_rank, self.n_heads, bias=True),
+                nn.Linear(self.inner_dim, int(self.dt_rank), bias=False),
+                nn.Linear(int(self.dt_rank), int(self.n_heads), bias=True),
             )
 
             # x_proj generates B and C. In SSD, x_ssm is just the input itself (x_conv_out).
-            self.x_proj = nn.Linear(self.inner_dim, self.n_heads * self.state_dim * 2, bias=False)
+            self.x_proj = nn.Linear(
+                self.inner_dim, int(self.n_heads) * self.state_dim * 2, bias=False
+            )
         else:
             # State-Space parameters projection
             self.x_proj = nn.Linear(self.inner_dim, self.state_dim * 2 + self.inner_dim, bias=False)

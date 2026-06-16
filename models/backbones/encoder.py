@@ -69,6 +69,9 @@ class UnifiedDualHeadEncoder(nn.Module):
         self.sem_attn = nn.MultiheadAttention(embed_dim=base_dim * 4, num_heads=8, batch_first=True)
         self.semantic_proj = nn.Linear(base_dim * 4, semantic_dim)
 
+        self.stream_s = None
+        self.stream_sem = None
+
     def _quantize_rvq(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Performs Residual Vector Quantization on spatial features.
 
@@ -92,7 +95,7 @@ class UnifiedDualHeadEncoder(nn.Module):
             # Compute distance between residual and codebook
             codebook = self.rvq_layers[i].weight  # (Codebook_size, C)
             # Simulating lookup: calculate pairwise L2 distance
-            dists = torch.cdist(residual, codebook)  # (B*H*W, Codebook_size)
+            dists = torch.cdist(residual, codebook)  # type: ignore  # (B*H*W, Codebook_size)
             indices = torch.argmin(dists, dim=-1)
 
             # Retrieve quantized vectors
@@ -124,21 +127,44 @@ class UnifiedDualHeadEncoder(nn.Module):
         shared_feats = self.trunk(img)  # (B, C_trunk, H_t, W_t)
         b, c, h, w = shared_feats.shape
 
-        # 1. Spatial Head & RVQ
-        spatial_unquantized = self.spatial_head(shared_feats)  # (B, C_s, H_t, W_t)
-        spatial_quantized, quant_loss = self._quantize_rvq(spatial_unquantized)
+        if img.device.type == "cuda":
+            if self.stream_s is None:
+                self.stream_s = torch.cuda.Stream(device=img.device)
+            if self.stream_sem is None:
+                self.stream_sem = torch.cuda.Stream(device=img.device)
 
-        # 2. Semantic Head (Attention Pooling)
-        # Detach shared features to apply Stop-Gradient. This prevents the semantic head
-        # from modifying the trunk weights, resolving gradient conflicts with the spatial head.
-        detached_shared = shared_feats.detach()
-        # Flatten shared features for attention: (B, H*W, C_trunk)
-        flat_shared = detached_shared.flatten(2).transpose(1, 2)
-        # Expand query: (B, 1, C_trunk)
-        query = self.semantic_query.expand(b, -1, -1)
-        # Attention pooling: Query attends to flattened features
-        attn_out, _ = self.sem_attn(query, flat_shared, flat_shared)  # (B, 1, C_trunk)
-        semantic_features = self.semantic_proj(attn_out.squeeze(1))  # (B, C_sem)
+            with torch.cuda.stream(self.stream_s):
+                # 1. Spatial Head & RVQ
+                spatial_unquantized = self.spatial_head(shared_feats)  # (B, C_s, H_t, W_t)
+                spatial_quantized, quant_loss = self._quantize_rvq(spatial_unquantized)
+
+            with torch.cuda.stream(self.stream_sem):
+                # 2. Semantic Head (Attention Pooling)
+                # Detach shared features to apply Stop-Gradient. This prevents the semantic head
+                # from modifying the trunk weights, resolving gradient conflicts with the spatial head.
+                detached_shared = shared_feats.detach()
+                # Flatten shared features for attention: (B, H*W, C_trunk)
+                flat_shared = detached_shared.flatten(2).transpose(1, 2)
+                # Expand query: (B, 1, C_trunk)
+                query = self.semantic_query.expand(b, -1, -1)
+                # Attention pooling: Query attends to flattened features
+                attn_out, _ = self.sem_attn(query, flat_shared, flat_shared)  # (B, 1, C_trunk)
+                semantic_features = self.semantic_proj(attn_out.squeeze(1))  # (B, C_sem)
+
+            torch.cuda.current_stream().wait_stream(self.stream_s)
+            torch.cuda.current_stream().wait_stream(self.stream_sem)
+        else:
+            # CPU fallback (sequential execution)
+            # 1. Spatial Head & RVQ
+            spatial_unquantized = self.spatial_head(shared_feats)  # (B, C_s, H_t, W_t)
+            spatial_quantized, quant_loss = self._quantize_rvq(spatial_unquantized)
+
+            # 2. Semantic Head (Attention Pooling)
+            detached_shared = shared_feats.detach()
+            flat_shared = detached_shared.flatten(2).transpose(1, 2)
+            query = self.semantic_query.expand(b, -1, -1)
+            attn_out, _ = self.sem_attn(query, flat_shared, flat_shared)  # (B, 1, C_trunk)
+            semantic_features = self.semantic_proj(attn_out.squeeze(1))  # (B, C_sem)
 
         return {
             "spatial_features": spatial_quantized,

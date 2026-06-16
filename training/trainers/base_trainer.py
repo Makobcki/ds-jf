@@ -128,6 +128,7 @@ class BaseFlowTrainer:
             Dictionary containing 'total_loss' and per-component losses.
         """
         if self._is_pipeline_mode():
+            assert self.pipeline is not None
             images_or_latents = batch.get("images", batch.get("latents"))
             if images_or_latents is None:
                 raise KeyError("Batch must contain 'images' or 'latents' key.")
@@ -137,6 +138,7 @@ class BaseFlowTrainer:
             return self.pipeline.compute_loss(x, cond)
         else:
             # Legacy mode: bare model + CFM
+            assert self.cfm is not None
             x1 = batch["latents"].to(self.device, dtype=model_dtype)
             cond = batch["text_embeddings"].to(self.device, dtype=model_dtype)
             x0 = torch.randn_like(x1)
@@ -144,12 +146,12 @@ class BaseFlowTrainer:
             loss = self.cfm.compute_loss(self.model, x1, x0, cond)
 
             # Collect Load Balancing Loss from routers
-            router_loss = 0.0
+            router_loss = torch.tensor(0.0, device=x1.device, dtype=x1.dtype)
             if hasattr(self.model, "backbone") and hasattr(self.model.backbone, "blocks"):
-                for block in self.model.backbone.blocks:
+                for block in self.model.backbone.blocks:  # type: ignore
                     if hasattr(block, "ssm_mixer") and hasattr(block.ssm_mixer, "router"):
                         router_loss += getattr(block.ssm_mixer.router, "load_balancing_loss", 0.0)
-            
+
             # Weight for router loss could be configurable, e.g. 0.01
             router_weight = 0.01
             total_loss = loss + router_weight * router_loss
@@ -173,7 +175,7 @@ class BaseFlowTrainer:
             The average total training loss for the epoch.
         """
         if hasattr(self.dataloader, "sampler") and hasattr(self.dataloader.sampler, "set_epoch"):
-            self.dataloader.sampler.set_epoch(epoch)
+            self.dataloader.sampler.set_epoch(epoch)  # type: ignore
 
         self.model.train()
         total_loss = 0.0

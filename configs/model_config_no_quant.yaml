@@ -1,0 +1,19 @@
+model:
+  attention:
+    compression_ratio: 8
+    head_dim: 64
+    linear_attention: true
+    num_heads: 4
+  block_size: 4
+  dimension: 256
+  name: ds-jf-hybrid
+  num_layers: 4
+  routing:
+    gumbel_temperature: 1.0
+    num_routes: 4
+    sparsity_factor: 0.1
+  ssm_mixer:
+    d_conv: 4
+    expand: 2
+    scan_directions: 4
+    state_dim: 64

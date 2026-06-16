@@ -2,6 +2,7 @@
 
 import logging
 import time
+import typing
 from collections.abc import Callable
 from typing import Any
 
@@ -27,11 +28,33 @@ if not HAS_TRITON:
         def jit(self, fn: Callable[..., Any]) -> Callable[..., Any]:
             return fn
 
+        def cdiv(self, a: int, b: int) -> int:
+            return (a + b - 1) // b
+
+        def next_power_of_2(self, n: int) -> int:
+            return 1 << (n - 1).bit_length()
+
     triton = MockTriton()
 
     # Mock tl to prevent runtime import/reference errors on CPU-only or non-Triton systems
     class MockTL:
-        constexpr = Any
+        class constexpr:
+            pass
+
+        class float32:
+            pass
+
+        class int32:
+            pass
+
+        class bfloat16:
+            pass
+
+        class float16:
+            pass
+
+        class tensor:
+            pass
 
         def program_id(self, *args: Any, **kwargs: Any) -> Any:
             pass
@@ -52,6 +75,24 @@ if not HAS_TRITON:
             pass
 
         def trans(self, *args: Any, **kwargs: Any) -> Any:
+            pass
+
+        def zeros(self, *args: Any, **kwargs: Any) -> Any:
+            pass
+
+        def where(self, *args: Any, **kwargs: Any) -> Any:
+            pass
+
+        def sum(self, *args: Any, **kwargs: Any) -> Any:
+            pass
+
+        def sqrt(self, *args: Any, **kwargs: Any) -> Any:
+            pass
+
+        def exp(self, *args: Any, **kwargs: Any) -> Any:
+            pass
+
+        def log(self, *args: Any, **kwargs: Any) -> Any:
             pass
 
     tl = MockTL()
@@ -102,11 +143,16 @@ def fused_dequant_gemm_kernel(
     stride_bn: int,
     stride_cm: int,
     stride_cn: int,
-    BLOCK_SIZE_M: tl.constexpr,
-    BLOCK_SIZE_N: tl.constexpr,
-    BLOCK_SIZE_K: tl.constexpr,
-    GROUP_SIZE: tl.constexpr,
-    DTYPE: tl.constexpr,
+    BLOCK_SIZE_M: tl.constexpr,  # type: ignore
+    # type: ignore
+    BLOCK_SIZE_N: tl.constexpr,  # type: ignore
+    # type: ignore
+    BLOCK_SIZE_K: tl.constexpr,  # type: ignore
+    # type: ignore
+    GROUP_SIZE: tl.constexpr,  # type: ignore
+    # type: ignore
+    DTYPE: tl.constexpr,  # type: ignore
+    # type: ignore
 ) -> None:
     """Fused NVFP4 Dequantization + GEMM kernel executing in TMEM/SRAM.
 
@@ -183,11 +229,16 @@ def fused_dequant_gemm_backward_x_kernel(
     stride_bn: int,
     stride_dxm: int,
     stride_dxk: int,
-    BLOCK_SIZE_M: tl.constexpr,
-    BLOCK_SIZE_N: tl.constexpr,
-    BLOCK_SIZE_K: tl.constexpr,
-    GROUP_SIZE: tl.constexpr,
-    DTYPE: tl.constexpr,
+    BLOCK_SIZE_M: tl.constexpr,  # type: ignore
+    # type: ignore
+    BLOCK_SIZE_N: tl.constexpr,  # type: ignore
+    # type: ignore
+    BLOCK_SIZE_K: tl.constexpr,  # type: ignore
+    # type: ignore
+    GROUP_SIZE: tl.constexpr,  # type: ignore
+    # type: ignore
+    DTYPE: tl.constexpr,  # type: ignore
+    # type: ignore
 ) -> None:
     """Triton backward kernel to compute gradients for activations (dX = dY @ W_dequant).
 
@@ -260,11 +311,16 @@ def fused_dequant_gemm_backward_w_s_kernel(
     stride_xk: int,
     stride_wn: int,
     stride_wk: int,
-    BLOCK_SIZE_M: tl.constexpr,
-    BLOCK_SIZE_N: tl.constexpr,
-    BLOCK_SIZE_K: tl.constexpr,
-    GROUP_SIZE: tl.constexpr,
-    DTYPE: tl.constexpr,
+    BLOCK_SIZE_M: tl.constexpr,  # type: ignore
+    # type: ignore
+    BLOCK_SIZE_N: tl.constexpr,  # type: ignore
+    # type: ignore
+    BLOCK_SIZE_K: tl.constexpr,  # type: ignore
+    # type: ignore
+    GROUP_SIZE: tl.constexpr,  # type: ignore
+    # type: ignore
+    DTYPE: tl.constexpr,  # type: ignore
+    # type: ignore
 ) -> None:
     """Triton backward kernel to compute gradients for weights and scales.
 
@@ -400,13 +456,13 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                     DTYPE = tl.float32
 
                 # 1D Grid covering all (BLOCK_SIZE_M, BLOCK_SIZE_N) blocks
-                def grid_fwd(meta: dict[str, Any]) -> tuple[int]:
+                def grid_fwd(meta: dict[str, Any]) -> tuple[typing.Any, ...]:
                     return (
                         triton.cdiv(M, meta["BLOCK_SIZE_M"]) * triton.cdiv(N, meta["BLOCK_SIZE_N"]),
                     )
 
                 # Execution
-                fused_dequant_gemm_kernel[grid_fwd](
+                fused_dequant_gemm_kernel[grid_fwd](  # type: ignore
                     weights,
                     activations_flat,
                     out,
@@ -521,12 +577,12 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                     DTYPE = tl.float32
 
                 # Grids
-                def grid_x(meta: dict[str, Any]) -> tuple[int]:
+                def grid_x(meta: dict[str, Any]) -> tuple[typing.Any, ...]:
                     return (
                         triton.cdiv(M, meta["BLOCK_SIZE_M"]) * triton.cdiv(K, meta["BLOCK_SIZE_K"]),
                     )
 
-                def grid_w(meta: dict[str, Any]) -> tuple[int]:
+                def grid_w(meta: dict[str, Any]) -> tuple[typing.Any, ...]:
                     return (
                         triton.cdiv(N, meta["BLOCK_SIZE_N"]) * triton.cdiv(K, meta["BLOCK_SIZE_K"]),
                     )
@@ -534,7 +590,7 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                 group_size = ctx.group_size
 
                 # Run backward kernel for activations (dX = dY @ W_dequant)
-                fused_dequant_gemm_backward_x_kernel[grid_x](
+                fused_dequant_gemm_backward_x_kernel[grid_x](  # type: ignore
                     grad_output_flat,
                     weights,
                     grad_activations,
@@ -556,7 +612,7 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                 )
 
                 # Run backward kernel for weights and scales (dW, dS = dY.T @ X scaled)
-                fused_dequant_gemm_backward_w_s_kernel[grid_w](
+                fused_dequant_gemm_backward_w_s_kernel[grid_w](  # type: ignore
                     grad_output_flat,
                     activations_flat,
                     grad_weights,
@@ -651,13 +707,13 @@ def fused_dequant_gemm(
 
 @triton.jit
 def _fused_adaln_zero_fwd_kernel(
-    x_ptr: tl.tensor,
-    scale_ptr: tl.tensor,
-    shift_ptr: tl.tensor,
-    gate_ptr: tl.tensor,
-    out_ptr: tl.tensor,
-    mean_ptr: tl.tensor,
-    rstd_ptr: tl.tensor,
+    x_ptr: tl.tensor,  # type: ignore
+    scale_ptr: tl.tensor,  # type: ignore
+    shift_ptr: tl.tensor,  # type: ignore
+    gate_ptr: tl.tensor,  # type: ignore
+    out_ptr: tl.tensor,  # type: ignore
+    mean_ptr: tl.tensor,  # type: ignore
+    rstd_ptr: tl.tensor,  # type: ignore
     stride_x: int,
     stride_s: int,
     stride_sh: int,
@@ -665,7 +721,8 @@ def _fused_adaln_zero_fwd_kernel(
     stride_o: int,
     C: int,
     eps: float,
-    BLOCK_SIZE: tl.constexpr,
+    BLOCK_SIZE: tl.constexpr,  # type: ignore
+    # type: ignore
 ) -> None:
     """Triton forward kernel for Fused AdaLN-Zero + Gating.
 
@@ -733,17 +790,17 @@ def _fused_adaln_zero_fwd_kernel(
 
 @triton.jit
 def _fused_adaln_zero_bwd_kernel(
-    dout_ptr: tl.tensor,
-    x_ptr: tl.tensor,
-    scale_ptr: tl.tensor,
-    shift_ptr: tl.tensor,
-    gate_ptr: tl.tensor,
-    mean_ptr: tl.tensor,
-    rstd_ptr: tl.tensor,
-    dx_ptr: tl.tensor,
-    dscale_ptr: tl.tensor,
-    dshift_ptr: tl.tensor,
-    dgate_ptr: tl.tensor,
+    dout_ptr: tl.tensor,  # type: ignore
+    x_ptr: tl.tensor,  # type: ignore
+    scale_ptr: tl.tensor,  # type: ignore
+    shift_ptr: tl.tensor,  # type: ignore
+    gate_ptr: tl.tensor,  # type: ignore
+    mean_ptr: tl.tensor,  # type: ignore
+    rstd_ptr: tl.tensor,  # type: ignore
+    dx_ptr: tl.tensor,  # type: ignore
+    dscale_ptr: tl.tensor,  # type: ignore
+    dshift_ptr: tl.tensor,  # type: ignore
+    dgate_ptr: tl.tensor,  # type: ignore
     stride_dout: int,
     stride_x: int,
     stride_s: int,
@@ -754,7 +811,8 @@ def _fused_adaln_zero_bwd_kernel(
     stride_dsh: int,
     stride_dg: int,
     C: int,
-    BLOCK_SIZE: tl.constexpr,
+    BLOCK_SIZE: tl.constexpr,  # type: ignore
+    # type: ignore
 ) -> None:
     """Triton backward kernel for Fused AdaLN-Zero + Gating.
 
@@ -847,15 +905,15 @@ def _fused_adaln_zero_bwd_kernel(
 
 @triton.jit
 def _fused_adaln_zero_gemm_fwd_kernel(
-    x_ptr: tl.tensor,
-    scale_ptr: tl.tensor,
-    shift_ptr: tl.tensor,
-    gate_ptr: tl.tensor,
-    w_ptr: tl.tensor,
-    b_ptr: tl.tensor,
-    out_ptr: tl.tensor,
-    mean_ptr: tl.tensor,
-    rstd_ptr: tl.tensor,
+    x_ptr: tl.tensor,  # type: ignore
+    scale_ptr: tl.tensor,  # type: ignore
+    shift_ptr: tl.tensor,  # type: ignore
+    gate_ptr: tl.tensor,  # type: ignore
+    w_ptr: tl.tensor,  # type: ignore
+    b_ptr: tl.tensor,  # type: ignore
+    out_ptr: tl.tensor,  # type: ignore
+    mean_ptr: tl.tensor,  # type: ignore
+    rstd_ptr: tl.tensor,  # type: ignore
     stride_xm: int,
     stride_xc: int,
     stride_sm: int,
@@ -872,10 +930,14 @@ def _fused_adaln_zero_gemm_fwd_kernel(
     N: int,
     C: int,
     eps: float,
-    HAS_BIAS: tl.constexpr,
-    BLOCK_M: tl.constexpr,
-    BLOCK_N: tl.constexpr,
-    BLOCK_K: tl.constexpr,
+    HAS_BIAS: tl.constexpr,  # type: ignore
+    # type: ignore
+    BLOCK_M: tl.constexpr,  # type: ignore
+    # type: ignore
+    BLOCK_N: tl.constexpr,  # type: ignore
+    # type: ignore
+    BLOCK_K: tl.constexpr,  # type: ignore
+    # type: ignore
 ) -> None:
     """Triton forward kernel for Fused AdaLN-Zero + Gating + GEMM."""
     pid_m = tl.program_id(0)
@@ -958,7 +1020,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
 
     @staticmethod
     def forward(
-        ctx: torch.autograd.function.FunctionCtx,
+        ctx: typing.Any,
         x: torch.Tensor,
         scale: torch.Tensor,
         shift: torch.Tensor,
@@ -1002,7 +1064,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                     N = weight.shape[0]
                     out_flat = torch.empty((M, N), device=x.device, dtype=x.dtype)
 
-                    def grid_gemm(meta: dict) -> tuple[int]:
+                    def grid_gemm(meta: dict) -> tuple[typing.Any, ...]:
                         return (triton.cdiv(M, meta["BLOCK_M"]), triton.cdiv(N, meta["BLOCK_N"]))
 
                     # Ensure weight is suitable for triton dot
@@ -1013,7 +1075,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                         # We will let triton handle it or fallback.
                         pass
 
-                    _fused_adaln_zero_gemm_fwd_kernel[grid_gemm](
+                    _fused_adaln_zero_gemm_fwd_kernel[grid_gemm](  # type: ignore
                         x_flat,
                         scale_flat,
                         shift_flat,
@@ -1050,10 +1112,10 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                     out_flat = torch.empty_like(x_flat)
                     BLOCK_SIZE = triton.next_power_of_2(C)
 
-                    def grid(meta: dict) -> tuple[int]:
+                    def grid(meta: dict) -> tuple[typing.Any, ...]:
                         return (M,)
 
-                    _fused_adaln_zero_fwd_kernel[grid](
+                    _fused_adaln_zero_fwd_kernel[grid](  # type: ignore
                         x_flat,
                         scale_flat,
                         shift_flat,
@@ -1092,11 +1154,19 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
             ctx.use_triton = False
             ctx.has_gemm = weight is not None
             return out
+        raise RuntimeError("Unreachable")
 
     @staticmethod
     def backward(
-        ctx: torch.autograd.function.FunctionCtx, grad_output: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        ctx: typing.Any, grad_output: torch.Tensor
+    ) -> tuple[
+        torch.Tensor | None,
+        torch.Tensor | None,
+        torch.Tensor | None,
+        torch.Tensor | None,
+        torch.Tensor | None,
+        torch.Tensor | None,
+    ]:
         """Backward pass computing gradients for Fused AdaLN-Zero.
 
         Args:
@@ -1128,9 +1198,11 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                 scale_flat_tmp = scale.reshape(-1, x.shape[-1])
                 shift_flat_tmp = shift.reshape(-1, x.shape[-1])
                 gate_flat_tmp = gate.reshape(-1, x.shape[-1])
-                
+
                 x_norm_flat = (x_flat_tmp - mean.view(-1, 1)) * rstd.view(-1, 1)
-                x_mod_gate_flat = (x_norm_flat * (1.0 + scale_flat_tmp) + shift_flat_tmp) * gate_flat_tmp
+                x_mod_gate_flat = (
+                    x_norm_flat * (1.0 + scale_flat_tmp) + shift_flat_tmp
+                ) * gate_flat_tmp
                 x_mod_gate_flat = x_mod_gate_flat.to(grad_output_flat.dtype)
 
                 grad_weight = torch.matmul(grad_output_flat.t(), x_mod_gate_flat)
@@ -1155,10 +1227,10 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
 
             BLOCK_SIZE = triton.next_power_of_2(C)
 
-            def grid(meta: dict) -> tuple[int]:
+            def grid(meta: dict) -> tuple[typing.Any, ...]:
                 return (M,)
 
-            _fused_adaln_zero_bwd_kernel[grid](
+            _fused_adaln_zero_bwd_kernel[grid](  # type: ignore
                 grad_out_flat,
                 x_flat,
                 scale_flat,

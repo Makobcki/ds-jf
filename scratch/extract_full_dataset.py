@@ -1,6 +1,8 @@
+# ruff: noqa
 import json
 import tarfile
 from pathlib import Path
+
 
 def main():
     tar_path = Path("data/jackyhate/data_1024_10K/data_000000.tar")

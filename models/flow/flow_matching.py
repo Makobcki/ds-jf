@@ -1,6 +1,7 @@
 """Continuous Flow Matching (CFM) implementation and ODE Solvers."""
 
 import contextlib
+import typing
 from typing import Any
 
 import torch
@@ -21,7 +22,7 @@ class ContinuousFlowMatching(nn.Module):
 
     def compute_loss(
         self,
-        model: nn.Module,
+        model: typing.Any,
         x1: torch.Tensor,
         x0: torch.Tensor,
         cond: torch.Tensor | None = None,
@@ -74,7 +75,7 @@ class EulerODESolver:
 
     def solve(
         self,
-        model: nn.Module,
+        model: typing.Any,
         x0: torch.Tensor,
         cond: torch.Tensor | None = None,
         reverse: bool = False,
@@ -102,7 +103,7 @@ class EulerODESolver:
 
         for i in range(self.steps):
             t = t_seq[i]
-            t_tensor = torch.full((x0.shape[0],), t, device=x0.device, dtype=x0.dtype)
+            t_tensor = torch.full((x0.shape[0],), t.item(), device=x0.device, dtype=x0.dtype)
 
             if torch.compiler.is_compiling() or hasattr(
                 torch.compiler, "cudagraph_mark_step_begin"
@@ -133,7 +134,7 @@ class HeunODESolver:
 
     def solve(
         self,
-        model: nn.Module,
+        model: typing.Any,
         x0: torch.Tensor,
         cond: torch.Tensor | None = None,
         reverse: bool = False,
@@ -171,8 +172,12 @@ class HeunODESolver:
                 t_curr = t_seq[i]
                 t_next = t_seq[i + 1]
 
-                t_curr_tensor = torch.full((x0.shape[0],), t_curr, device=x0.device, dtype=x0.dtype)
-                t_next_tensor = torch.full((x0.shape[0],), t_next, device=x0.device, dtype=x0.dtype)
+                t_curr_tensor = torch.full(
+                    (x0.shape[0],), t_curr.item(), device=x0.device, dtype=x0.dtype
+                )
+                t_next_tensor = torch.full(
+                    (x0.shape[0],), t_next.item(), device=x0.device, dtype=x0.dtype
+                )
 
                 if torch.compiler.is_compiling() or hasattr(
                     torch.compiler, "cudagraph_mark_step_begin"

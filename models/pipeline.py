@@ -15,6 +15,7 @@ scripts/train_overfit.py with a single reusable class.
 
 from __future__ import annotations
 
+import typing
 from typing import Any
 
 import torch
@@ -100,9 +101,11 @@ class DSJFPipeline(nn.Module):
     @classmethod
     def from_config(
         cls,
-        model_config_path: str,
+        model_config_path: str | None,
         training_config_path: str | None = None,
         compile_backbone: bool = False,
+        _model_cfg: dict | None = None,
+        _train_cfg: dict | None = None,
     ) -> DSJFPipeline:
         """Constructs a pipeline from YAML configuration files.
 
@@ -116,8 +119,14 @@ class DSJFPipeline(nn.Module):
         """
         import yaml
 
-        with open(model_config_path) as f:
-            model_cfg = yaml.safe_load(f)
+        if _model_cfg is not None:
+            model_cfg = _model_cfg
+        else:
+            assert model_config_path is not None, (
+                "model_config_path must be provided if _model_cfg is None"
+            )
+            with open(model_config_path) as f:
+                model_cfg = yaml.safe_load(f)
 
         m = model_cfg["model"]
         dim = m["dimension"]
@@ -177,7 +186,7 @@ class DSJFPipeline(nn.Module):
         kv_cache_precision = "BF16"
         quant_cfg = m.get("quantization", model_cfg.get("quantization"))
         if quant_cfg is not None:
-            pipeline = apply_quantization(pipeline, quant_cfg)
+            pipeline = typing.cast("DSJFPipeline", apply_quantization(pipeline, quant_cfg))
             kv_cache_precision = quant_cfg.get("kv_cache_precision", "BF16")
 
         pipeline.kv_cache_precision = kv_cache_precision
@@ -217,11 +226,13 @@ class DSJFPipeline(nn.Module):
             module = module._orig_mod
 
         if hasattr(module, "backbone"):
-            num_layers = module.backbone.num_layers
+            num_layers = module.backbone.num_layers  # type: ignore
         else:
-            num_layers = module.num_layers
+            num_layers = module.num_layers  # type: ignore
 
-        return [KVCache(precision=self.kv_cache_precision) for _ in range(num_layers)]
+        return [
+            KVCache(precision=self.kv_cache_precision) for _ in range(typing.cast(int, num_layers))
+        ]
 
     def encode(self, images: torch.Tensor) -> dict[str, Any]:
         """Encodes images to latent space via the Unified Dual-Head Encoder.
@@ -415,6 +426,7 @@ class DSJFPipeline(nn.Module):
         flow_loss = self.cfm.compute_loss(self.backbone, x1, x0, text_embeddings)
 
         # 4. Semantic Alignment Loss (Contrastive CLIP loss)
+        assert text_embeddings is not None
         sem_feats = enc_out["semantic_features"]  # (B, C_sem)
         text_embs_pooled = text_embeddings.mean(dim=1)  # (B, D)
 
@@ -435,9 +447,9 @@ class DSJFPipeline(nn.Module):
         contrastive_loss = torch.nn.functional.cross_entropy(sim / tau, targets)
 
         # Collect Load Balancing Loss from routers
-        router_loss = 0.0
+        router_loss = torch.tensor(0.0, device=x1.device, dtype=x1.dtype)
         if hasattr(self.backbone, "blocks"):
-            for block in self.backbone.blocks:
+            for block in self.backbone.blocks:  # type: ignore
                 if hasattr(block, "ssm_mixer") and hasattr(block.ssm_mixer, "router"):
                     router_loss += getattr(block.ssm_mixer.router, "load_balancing_loss", 0.0)
 

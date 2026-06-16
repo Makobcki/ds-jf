@@ -1,5 +1,8 @@
+# ruff: noqa
 import torch
-from models.backbones.jamba_2d import Jamba2DBackbone, DualSpaceJambaFlow
+
+from models.backbones.jamba_2d import DualSpaceJambaFlow, Jamba2DBackbone
+
 
 def test():
     torch.manual_seed(42)

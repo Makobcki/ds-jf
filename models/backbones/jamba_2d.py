@@ -1,5 +1,7 @@
 """Jamba-2D Block-level Backbone utilizing Dense Attention, Inter-block SSM, and Spatial AdaLN-Zero."""
 
+import typing
+
 import torch
 import torch.nn as nn
 
@@ -36,6 +38,12 @@ class SpatialAdaLNZero(nn.Module):
             nn.SiLU(),
             nn.Linear(dim, 9 * dim),
         )
+
+        # Zero-initialize the last linear layers for identity mapping at initialization
+        nn.init.zeros_(self.modulation_proj[-1].weight)  # type: ignore
+        nn.init.zeros_(self.modulation_proj[-1].bias)  # type: ignore
+        nn.init.zeros_(self.cond_proj[-1].weight)  # type: ignore
+        nn.init.zeros_(self.cond_proj[-1].bias)  # type: ignore
 
     def forward(
         self, coords: torch.Tensor, cond_emb: torch.Tensor | None = None
@@ -110,8 +118,9 @@ def fused_adaln_proj(
         9, dim=-1
     )
 
-    x_norm = x * (1 + scale_a) + shift_a
-    qkv = torch.nn.functional.linear(x_norm, weight, bias)
+    x_norm = torch.nn.functional.layer_norm(x, (x.shape[-1],))
+    x_mod = x_norm * (1 + scale_a) + shift_a
+    qkv = torch.nn.functional.linear(x_mod, weight, bias)
 
     return qkv, (scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s)
 
@@ -383,15 +392,23 @@ class Jamba2DBlock(nn.Module):
 
         # Cross Attention
         if text_cond is not None:
-            x_cross_norm = x * (1 + scale_c) + shift_c
-            cross_out = self.cross_attn(x_cross_norm, text_cond)
+            x_norm = torch.nn.functional.layer_norm(x, (x.shape[-1],))
+            x_cross_mod = x_norm * (1 + scale_c) + shift_c
+            cross_out = self.cross_attn(x_cross_mod, text_cond)
             x = x + gate_c * cross_out
 
         # 3. Inter-block SSM scanning
         # Use custom fused kernel to perform normalization and weight modulation for SSM
         from kernels.fused_ops import fused_adaln_zero_mamba_first_layer
 
-        x_ssm_in = fused_adaln_zero_mamba_first_layer(x, scale_s, shift_s, torch.ones_like(scale_s))
+        x_ssm_in = typing.cast(
+            typing.Callable[..., torch.Tensor], fused_adaln_zero_mamba_first_layer
+        )(
+            x,
+            scale_s,
+            shift_s,
+            torch.ones_like(scale_s),
+        )
         # SSM mixer expects (B, C, H, W)
         x_ssm_grid = x_ssm_in.view(batch_size, h, w, dim).permute(0, 3, 1, 2).contiguous()
         # Compute dynamic routing weights based on content semantics
@@ -493,7 +510,9 @@ class Jamba2DBackbone(nn.Module):
             ys = torch.linspace(-1, 1, h, device=x.device, dtype=x.dtype)
             grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
             coords = torch.stack([grid_x, grid_y], dim=-1)  # (H, W, 2)
-            coords = coords.view(1, seq_len, 2).expand(batch_size, -1, -1)
+            coords = (
+                torch.stack([grid_x, grid_y], dim=-1).view(1, seq_len, 2).expand(batch_size, -1, -1)
+            )
 
         # Process through the stacked Jamba-2D blocks
         for i, block in enumerate(self.blocks):
@@ -503,7 +522,9 @@ class Jamba2DBackbone(nn.Module):
             if self.training and getattr(self, "use_checkpoint", True) and layer_cache is None:
                 from torch.utils.checkpoint import checkpoint
 
-                x = checkpoint(block, x, coords, cond_emb, text_cond, h, w, use_reentrant=False)
+                x = checkpoint(  # type: ignore
+                    block, x, coords, cond_emb, text_cond, h, w, use_reentrant=False
+                )
             else:
                 x = block(
                     x,

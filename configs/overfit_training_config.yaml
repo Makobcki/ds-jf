@@ -1,0 +1,31 @@
+training:
+  learning_rate: 1.0e-3
+  batch_size: 2
+  num_epochs: 150
+  precision: "bf16"
+  grad_clip: 1.0
+  gradient_accumulation_steps: 1
+
+  logging:
+    log_interval: 10
+
+  flow_matching:
+    sigma_min: 1.0e-4
+    path_type: "linear"
+
+  ema:
+    decay: 0.9999
+    warmup_steps: 100
+
+  distillation:
+    teacher_model_path: "checkpoints/teacher_flow_matching"
+    num_steps: 4
+    adversarial_weight: 0.1
+    perceptual_weight: 0.5
+    mse_weight: 1.0
+
+  reward_tuning:
+    enabled: true
+    reward_model: "ImageReward"
+    reward_weight: 0.05
+    dpo_beta: 0.1

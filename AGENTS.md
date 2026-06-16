@@ -48,7 +48,7 @@ Operational State:
    You must process every task from the list using the following strict sequential loop. Focus entirely on one task at a time before moving to the next:
 1. Isolate the Task: Pick exactly one task. Determine the specific scope of changes.
 1. Implement: Apply the minimal logical set of changes required for this task.
-1. Environment Setup (If applicable): Attempt to run `pip install -e ".[all]"` if the environment allows.
+1. Environment Setup (If applicable): Attempt to run `uv pip install -e ".[all]"` if the environment allows.
 1. Verification Loop:
    - Run `py_compile` to check for syntax errors.
    - Perform Linting: Use Ruff by default for Python projects (or choose another appropriate standard tool if Ruff is unavailable). Immediately fix any non-compliance in your modified code.
@@ -65,7 +65,7 @@ Operational State:
 - Dependencies: You may update dependencies, add libraries, or modify `extras` if necessary for the task or to significantly improve the solution. Justify these changes minimally.
 - Security & Artifacts: Automatically add paths, patterns, or files to `.gitignore` if you detect explicit secrets, tokens, keys, `.env` files, private configs, or heavy artifacts (large files, models, datasets, caches, temp directories). Never print raw secrets in the chat. Use placeholders or environment variables for required secrets.
 - Write shebangs for scripts files
-- Update the DoD section in @[docs/PX.md] or other files
+- Update the DoD section in [docs/PX.md] or other files
 - Comments and documentation in code should **not** be dependent on textual research or project tasks: do **not** include "Phase X: ..." in comments or code. The code should be self-documenting or refer to external documentation (e.g. research papers) only where appropriate.
 - If code changes are made, update docs and examples (configs, READMEs, demos)
 
@@ -85,7 +85,8 @@ Operational State:
 - [Task Name] — [-] (Reason for failure and proposed next step)
 
 ### Summary
- - Summary of changes
+
+- Summary of changes
 
 ### Особенности реализации
 

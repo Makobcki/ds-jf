@@ -68,6 +68,15 @@ include = ["data*", "models*", "kernels*", "training*", "evaluation*", "scripts*
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+filterwarnings = [
+    "ignore:.*script_method.*:DeprecationWarning",
+    "ignore:.*httpx.*",
+    "ignore:.*TensorFloat32 tensor cores.*:UserWarning",
+    "ignore:.*warmup, rep, and use_cuda_graph parameters are deprecated.*:DeprecationWarning",
+    "ignore:.*AnnAssign.__init__ missing 1 required positional argument.*:DeprecationWarning",
+    "ignore:.*padding='same' with even kernel lengths.*:UserWarning",
+    "ignore:.*unclosed file.*:ResourceWarning"
+]
 
 [tool.ruff]
 line-length = 100
@@ -90,3 +99,10 @@ convention = "google"
 
 [tool.ruff.lint.isort]
 known-first-party = ["src"]
+
+[tool.pyright]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+reportMissingImports = false
+include = ["data", "models", "kernels", "training", "evaluation", "scripts"]
+exclude = ["tests", "runs", "samples"]

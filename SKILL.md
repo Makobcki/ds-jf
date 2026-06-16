@@ -134,10 +134,4 @@ python -m data.validate_cache --config configs/train.yaml
 
 - Technical Specification: [RESEARCH.md](file:///home/frosty/ds-mm/docs/RESEARCH.md)
 - Development Roadmap: [ROADMAP.md](file:///home/frosty/ds-mm/docs/ROADMAP.md)
-- Phase 1 Specification (SSM + Attention): [P1.md](file:///home/frosty/ds-mm/docs/P1.md)
-- Phase 2 Specification (Flow Matching & Distillation): [P2.md](file:///home/frosty/ds-mm/docs/P2.md)
-- Phase 3 Specification (Blackwell Optimization): [P3.md](file:///home/frosty/ds-mm/docs/P3.md)
-- Phase 4 Specification (Benchmarking & Evaluation): [P4.md](file:///home/frosty/ds-mm/docs/P4.md)
-- Detailed Dataset Specs: [dataset.md](file:///home/frosty/ds-mm/docs/dataset.md) (Note: Currently not present in the workspace)
-- Training Details: [training.md](file:///home/frosty/ds-mm/docs/training.md) (Note: Currently not present in the workspace)
-- Troubleshooting Guide: [troubleshooting.md](file:///home/frosty/ds-mm/docs/troubleshooting.md) (Note: Currently not present in the workspace)
+- Phase specifications: [PX.md](file:///home/frosty/ds-mm/docs/PX.md), where `X` is a number of phase
