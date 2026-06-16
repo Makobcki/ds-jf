@@ -5,6 +5,7 @@ import os
 import sys
 from typing import Any
 
+import bitsandbytes as bnb
 import torch
 import yaml
 
@@ -12,6 +13,10 @@ from data.dataloader import DualSpaceDataLoader, DualSpaceDataset
 from training.config_validation import validate_model_config, validate_training_config
 from training.logger import setup_logger
 from training.trainers.base_trainer import BaseFlowTrainer
+
+# Enable TF32 for faster training on Ampere+
+torch.backends.cuda.matmul.allow_tf32 = True
+torch.backends.cudnn.allow_tf32 = True
 
 logger = setup_logger("cli")
 
@@ -173,7 +178,10 @@ def main() -> None:
         text_cache_path=args.text_cache,
         dtype=dataset_dtype,
     )
-    dataloader = DualSpaceDataLoader(dataset, batch_size=train_cfg["training"]["batch_size"])
+    num_workers = train_cfg["training"].get("num_workers", 4)
+    dataloader = DualSpaceDataLoader(
+        dataset, batch_size=train_cfg["training"]["batch_size"], num_workers=num_workers
+    )
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     checkpoint_dir = "checkpoints"
@@ -197,8 +205,8 @@ def main() -> None:
         elif precision == "fp16":
             pipeline = pipeline.to(dtype=torch.float16)
 
-        optimizer = torch.optim.AdamW(
-            pipeline.parameters(), lr=float(train_cfg["training"]["learning_rate"])
+        optimizer = bnb.optim.AdamW8bit(
+            pipeline.parameters(), lr=float(train_cfg["training"]["learning_rate"]), fused=True
         )
 
         from training.optim.scheduler import get_lr_scheduler
@@ -234,6 +242,7 @@ def main() -> None:
             device=device,
             lr_scheduler=scheduler,
             gradient_accumulation_steps=grad_accum,
+            profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
         )
 
         if args.resume:
@@ -307,11 +316,11 @@ def main() -> None:
             teacher_model = teacher_model.to(dtype=torch.float16)
 
         discriminator = PatchDiscriminator(in_channels=16)
-        optimizer = torch.optim.AdamW(
-            model.parameters(), lr=float(train_cfg["training"]["learning_rate"])
+        optimizer = bnb.optim.AdamW8bit(
+            model.parameters(), lr=float(train_cfg["training"]["learning_rate"]), fused=True
         )
-        optimizer_d = torch.optim.AdamW(
-            discriminator.parameters(), lr=float(train_cfg["training"]["learning_rate"])
+        optimizer_d = bnb.optim.AdamW8bit(
+            discriminator.parameters(), lr=float(train_cfg["training"]["learning_rate"]), fused=True
         )
 
         from training.optim.scheduler import get_lr_scheduler
@@ -345,6 +354,7 @@ def main() -> None:
             mse_weight=float(dist_cfg.get("mse_weight", 1.0)),
             reward_weight=float(rt_cfg.get("reward_weight", 0.05)),
             lr_scheduler=scheduler,
+            profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
         )
 
         logger.info("Starting Distillation training loop for %d epochs...", num_epochs)
@@ -402,8 +412,8 @@ def main() -> None:
                     start_epoch = int(match.group(1))
             logger.info("Resumed training at epoch %d", start_epoch)
 
-        optimizer = torch.optim.AdamW(
-            model.parameters(), lr=float(train_cfg["training"]["learning_rate"])
+        optimizer = bnb.optim.AdamW8bit(
+            model.parameters(), lr=float(train_cfg["training"]["learning_rate"]), fused=True
         )
 
         from training.optim.scheduler import get_lr_scheduler
@@ -423,6 +433,7 @@ def main() -> None:
             device=device,
             lr_scheduler=scheduler,
             gradient_accumulation_steps=grad_accum,
+            profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
         )
 
         logger.info("Starting Base Flow Matching training loop for %d epochs...", num_epochs)

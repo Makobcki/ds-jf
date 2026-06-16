@@ -14,6 +14,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
+import torch.profiler
 from torch.utils.data import DataLoader
 
 from training.logger import setup_logger
@@ -44,6 +45,7 @@ class BaseFlowTrainer:
         pipeline: Any | None = None,
         gradient_accumulation_steps: int = 1,
         log_interval: int = 10,
+        profiler_cfg: dict | None = None,
     ) -> None:
         """Initializes the BaseFlowTrainer.
 
@@ -61,6 +63,7 @@ class BaseFlowTrainer:
             gradient_accumulation_steps: Number of micro-batches to accumulate
                 before an optimizer step.
             log_interval: Log training metrics every N steps.
+            profiler_cfg: Configuration dictionary for torch.profiler.
         """
         self.pipeline = pipeline
         self.cfm = cfm
@@ -70,6 +73,33 @@ class BaseFlowTrainer:
         self.gradient_accumulation_steps = max(1, gradient_accumulation_steps)
         self.log_interval = log_interval
         self.global_step = 0
+        self.profiler_cfg = profiler_cfg or {}
+        self.profiler = None
+
+        if self.profiler_cfg.get("enabled", False):
+
+            def trace_handler(prof: Any) -> None:
+                logger.info(
+                    "\n" + prof.key_averages().table(sort_by="cuda_time_total", row_limit=10)
+                )
+
+            self.profiler = torch.profiler.profile(
+                activities=[
+                    torch.profiler.ProfilerActivity.CPU,
+                    torch.profiler.ProfilerActivity.CUDA,
+                ],
+                schedule=torch.profiler.schedule(
+                    wait=self.profiler_cfg.get("wait", 1),
+                    warmup=self.profiler_cfg.get("warmup", 1),
+                    active=self.profiler_cfg.get("active", 2),
+                    repeat=self.profiler_cfg.get("repeat", 1),
+                ),
+                on_trace_ready=trace_handler,
+                record_shapes=True,
+                profile_memory=True,
+                with_stack=False,
+            )
+            self.profiler.start()
 
         # Resolve the trainable module
         if pipeline is not None:
@@ -133,14 +163,14 @@ class BaseFlowTrainer:
             if images_or_latents is None:
                 raise KeyError("Batch must contain 'images' or 'latents' key.")
 
-            x = images_or_latents.to(self.device, dtype=model_dtype)
-            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype)
+            x = images_or_latents.to(self.device, dtype=model_dtype, non_blocking=True)
+            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype, non_blocking=True)
             return self.pipeline.compute_loss(x, cond)
         else:
             # Legacy mode: bare model + CFM
             assert self.cfm is not None
-            x1 = batch["latents"].to(self.device, dtype=model_dtype)
-            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype)
+            x1 = batch["latents"].to(self.device, dtype=model_dtype, non_blocking=True)
+            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype, non_blocking=True)
             x0 = torch.randn_like(x1)
 
             loss = self.cfm.compute_loss(self.model, x1, x0, cond)
@@ -184,20 +214,25 @@ class BaseFlowTrainer:
 
         model_dtype = next(self.model.parameters()).dtype
 
-        self.optimizer.zero_grad()
+        self.optimizer.zero_grad(set_to_none=True)
+
+        import time
+
+        epoch_start_time = time.perf_counter()
+        step_start_time = time.perf_counter()
 
         for step_idx, batch in enumerate(self.dataloader):
             losses = self._compute_step_loss(batch, model_dtype)
             loss = losses["total_loss"] / self.gradient_accumulation_steps
             loss.backward()
 
-            accum_loss += losses["total_loss"].item()
+            accum_loss += losses["total_loss"].detach()
 
             if (step_idx + 1) % self.gradient_accumulation_steps == 0:
                 if self.grad_clip is not None:
                     torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
                 self.optimizer.step()
-                self.optimizer.zero_grad()
+                self.optimizer.zero_grad(set_to_none=True)
 
                 if self.lr_scheduler is not None:
                     self.lr_scheduler.step()
@@ -205,17 +240,24 @@ class BaseFlowTrainer:
                 self.global_step += 1
 
                 if self.global_step % self.log_interval == 0:
-                    avg = accum_loss / self.gradient_accumulation_steps
+                    step_time = time.perf_counter() - step_start_time
+                    avg = accum_loss.item() / self.gradient_accumulation_steps
                     logger.info(
-                        "Step %d | loss=%.4f | lr=%.2e",
+                        "Step %d | loss=%.4f | lr=%.2e | step_time=%.3fs",
                         self.global_step,
                         avg,
                         self.optimizer.param_groups[0]["lr"],
+                        step_time,
                     )
 
-                total_loss += accum_loss
+                total_loss += accum_loss.item()
                 accum_loss = 0.0
                 num_batches += 1
+
+                if self.profiler is not None:
+                    self.profiler.step()
+
+                step_start_time = time.perf_counter()
 
         # Handle remaining accumulated gradients
         remaining = len(self.dataloader) % self.gradient_accumulation_steps
@@ -223,12 +265,18 @@ class BaseFlowTrainer:
             if self.grad_clip is not None:
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
             self.optimizer.step()
-            self.optimizer.zero_grad()
+            self.optimizer.zero_grad(set_to_none=True)
             if self.lr_scheduler is not None:
                 self.lr_scheduler.step()
 
             self.global_step += 1
-            total_loss += accum_loss
+            total_loss += accum_loss.item()
             num_batches += 1
+
+            if self.profiler is not None:
+                self.profiler.step()
+
+        epoch_time = time.perf_counter() - epoch_start_time
+        logger.info("Epoch %d finished in %.2fs", epoch + 1, epoch_time)
 
         return total_loss / max(1, num_batches * self.gradient_accumulation_steps)

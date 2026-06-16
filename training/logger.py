@@ -33,6 +33,8 @@ def setup_logger(name: str = "ds-jf", level: str = "INFO") -> logging.Logger:
         rich_tracebacks=True,
         tracebacks_show_locals=True,
         markup=True,
+        show_time=False,
+        show_path=False,
     )
 
     # Standard formatter is bypassed by RichHandler but we set a simple one

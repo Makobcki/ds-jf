@@ -6,6 +6,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
+import torch.profiler
 from torch.utils.data import DataLoader
 
 from training.logger import setup_logger
@@ -45,6 +46,7 @@ class DistillationTrainer:
         teacher_pipeline: Any | None = None,
         gradient_accumulation_steps: int = 1,
         log_interval: int = 10,
+        profiler_cfg: dict | None = None,
     ) -> None:
         """Initializes the DistillationTrainer."""
         self.student_pipeline = student_pipeline
@@ -81,6 +83,33 @@ class DistillationTrainer:
         self.gradient_accumulation_steps = max(1, gradient_accumulation_steps)
         self.log_interval = log_interval
         self.global_step = 0
+        self.profiler_cfg = profiler_cfg or {}
+        self.profiler = None
+
+        if self.profiler_cfg.get("enabled", False):
+
+            def trace_handler(prof: Any) -> None:
+                logger.info(
+                    "\n" + prof.key_averages().table(sort_by="cuda_time_total", row_limit=10)
+                )
+
+            self.profiler = torch.profiler.profile(
+                activities=[
+                    torch.profiler.ProfilerActivity.CPU,
+                    torch.profiler.ProfilerActivity.CUDA,
+                ],
+                schedule=torch.profiler.schedule(
+                    wait=self.profiler_cfg.get("wait", 1),
+                    warmup=self.profiler_cfg.get("warmup", 1),
+                    active=self.profiler_cfg.get("active", 2),
+                    repeat=self.profiler_cfg.get("repeat", 1),
+                ),
+                on_trace_ready=trace_handler,
+                record_shapes=True,
+                profile_memory=True,
+                with_stack=False,
+            )
+            self.profiler.start()
 
         if solver is None:
             from models.flow.flow_matching import HeunODESolver
@@ -163,15 +192,15 @@ class DistillationTrainer:
             if images_or_latents is None:
                 raise KeyError("Batch must contain 'images' or 'latents' key.")
 
-            x = images_or_latents.to(self.device, dtype=model_dtype)
-            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype)
+            x = images_or_latents.to(self.device, dtype=model_dtype, non_blocking=True)
+            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype, non_blocking=True)
 
             with torch.no_grad():
                 enc_out = self.student_pipeline.encode(x)
                 x1 = enc_out["spatial_features"]
         else:
-            x1 = batch["latents"].to(self.device, dtype=model_dtype)
-            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype)
+            x1 = batch["latents"].to(self.device, dtype=model_dtype, non_blocking=True)
+            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype, non_blocking=True)
 
         student_backbone = self._get_student_backbone()
         # teacher_backbone = self._get_teacher_backbone()
@@ -206,11 +235,11 @@ class DistillationTrainer:
         )
 
         metrics = {
-            "d_loss": d_loss.item(),
-            "g_loss": total_g_loss.item(),
-            "g_adv_loss": g_adv_loss.item(),
-            "perceptual_loss": p_loss.item(),
-            "reward_loss": r_loss.item(),
+            "d_loss": d_loss.detach(),
+            "g_loss": total_g_loss.detach(),
+            "g_adv_loss": g_adv_loss.detach(),
+            "perceptual_loss": p_loss.detach(),
+            "reward_loss": r_loss.detach(),
         }
 
         return d_loss, total_g_loss, metrics
@@ -245,8 +274,13 @@ class DistillationTrainer:
 
         model_dtype = next(self.student.parameters()).dtype
 
-        self.optimizer_g.zero_grad()
-        self.optimizer_d.zero_grad()
+        self.optimizer_g.zero_grad(set_to_none=True)
+        self.optimizer_d.zero_grad(set_to_none=True)
+
+        import time
+
+        epoch_start_time = time.perf_counter()
+        step_start_time = time.perf_counter()
 
         for step_idx, batch in enumerate(self.dataloader):
             d_loss, g_loss, metrics = self._compute_step_losses(batch, model_dtype)
@@ -270,8 +304,8 @@ class DistillationTrainer:
                 self.optimizer_d.step()
                 self.optimizer_g.step()
 
-                self.optimizer_d.zero_grad()
-                self.optimizer_g.zero_grad()
+                self.optimizer_d.zero_grad(set_to_none=True)
+                self.optimizer_g.zero_grad(set_to_none=True)
 
                 if self.lr_scheduler is not None:
                     self.lr_scheduler.step()
@@ -279,21 +313,28 @@ class DistillationTrainer:
                 self.global_step += 1
 
                 if self.global_step % self.log_interval == 0:
-                    avg_g = accum_g_loss / self.gradient_accumulation_steps
-                    avg_d = accum_d_loss / self.gradient_accumulation_steps
+                    step_time = time.perf_counter() - step_start_time
+                    avg_g = accum_g_loss.item() / self.gradient_accumulation_steps
+                    avg_d = accum_d_loss.item() / self.gradient_accumulation_steps
                     logger.info(
-                        "Step %d | g_loss=%.4f | d_loss=%.4f | lr=%.2e",
+                        "Step %d | g_loss=%.4f | d_loss=%.4f | lr=%.2e | step_time=%.3fs",
                         self.global_step,
                         avg_g,
                         avg_d,
                         self.optimizer_g.param_groups[0]["lr"],
+                        step_time,
                     )
 
-                total_g_loss += accum_g_loss
-                total_d_loss += accum_d_loss
+                total_g_loss += accum_g_loss.item()
+                total_d_loss += accum_d_loss.item()
                 accum_g_loss = 0.0
                 accum_d_loss = 0.0
                 num_batches += 1
+
+                if self.profiler is not None:
+                    self.profiler.step()
+
+                step_start_time = time.perf_counter()
 
         # Handle remaining accumulated gradients
         remaining = len(self.dataloader) % self.gradient_accumulation_steps
@@ -303,15 +344,21 @@ class DistillationTrainer:
                 torch.nn.utils.clip_grad_norm_(self.student.parameters(), self.grad_clip)
             self.optimizer_d.step()
             self.optimizer_g.step()
-            self.optimizer_d.zero_grad()
-            self.optimizer_g.zero_grad()
+            self.optimizer_d.zero_grad(set_to_none=True)
+            self.optimizer_g.zero_grad(set_to_none=True)
             if self.lr_scheduler is not None:
                 self.lr_scheduler.step()
 
             self.global_step += 1
-            total_g_loss += accum_g_loss
-            total_d_loss += accum_d_loss
+            total_g_loss += accum_g_loss.item()
+            total_d_loss += accum_d_loss.item()
             num_batches += 1
+
+            if self.profiler is not None:
+                self.profiler.step()
+
+        epoch_time = time.perf_counter() - epoch_start_time
+        logger.info("Epoch %d finished in %.2fs", epoch + 1, epoch_time)
 
         avg_metrics = {
             "g_loss": total_g_loss / max(1, num_batches * self.gradient_accumulation_steps),
