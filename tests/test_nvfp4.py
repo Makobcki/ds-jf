@@ -84,3 +84,19 @@ def test_fused_dequant_gemm_fallback():
 
     assert out.shape == (M, N)
     assert out.dtype == torch.float16
+
+
+def test_quantized_linear_nvfp4_group_size_16():
+    """Verifies that QuantizedLinear respects the default group_size=16 for OCP Microscaling."""
+    in_features, out_features = 256, 256
+    layer = QuantizedLinear(in_features, out_features, bias=False, precision="NVFP4")
+
+    assert layer.group_size == 16, "Default group_size should be 16 for Microscaling"
+    assert layer.scales.shape == (out_features, in_features // 16), "Scales shape mismatch"
+
+    # Test overriding group_size
+    layer_override = QuantizedLinear(
+        in_features, out_features, bias=False, precision="NVFP4", group_size=32
+    )
+    assert layer_override.group_size == 32
+    assert layer_override.scales.shape == (out_features, in_features // 32)
