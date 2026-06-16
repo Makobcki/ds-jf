@@ -4,6 +4,8 @@ import contextlib
 import typing
 from typing import Any
 
+import numpy as np
+import ot
 import torch
 import torch.nn as nn
 
@@ -11,14 +13,20 @@ import torch.nn as nn
 class ContinuousFlowMatching(nn.Module):
     """Continuous Flow Matching module for training and sampling vector fields."""
 
-    def __init__(self, sigma_min: float = 1e-4) -> None:
+    def __init__(
+        self, sigma_min: float = 1e-4, time_sampling: str = "uniform", gamma: float = 5.0
+    ) -> None:
         """Initializes the CFM module.
 
         Args:
             sigma_min: Small noise factor added to interpolation path.
+            time_sampling: 'uniform' or 'logit-normal'.
+            gamma: Maximum weight for Min-SNR-gamma weighting.
         """
         super().__init__()
         self.sigma_min = sigma_min
+        self.time_sampling = time_sampling
+        self.gamma = gamma
 
     def compute_loss(
         self,
@@ -41,8 +49,38 @@ class ContinuousFlowMatching(nn.Module):
             Mean squared error loss.
         """
         batch_size = x1.shape[0]
-        # Sample random times t in [0, 1]
-        t = torch.rand(batch_size, device=x1.device, dtype=x1.dtype)
+
+        # --- Minibatch Optimal Transport (OT-CFM) ---
+        # Connect x0 and x1 with minimal distance (cost) to straighten generation paths
+        if batch_size > 1:
+            with torch.no_grad():
+                x0_flat = x0.view(batch_size, -1).to(torch.float32)
+                x1_flat = x1.view(batch_size, -1).to(torch.float32)
+
+                # Cost matrix C[i, j] between x0[i] and x1[j]
+                C = torch.cdist(x0_flat, x1_flat).cpu().numpy() ** 2
+
+                # Uniform marginals
+                a = np.ones(batch_size) / batch_size
+                b = np.ones(batch_size) / batch_size
+
+                # Solve Earth Mover's Distance
+                gamma = ot.emd(a, b, C)
+
+                # pi[j] is the index of x0 that optimally matches x1[j]
+                pi = gamma.argmax(axis=0)
+
+                # Align noise x0 to target x1
+                x0 = x0[pi]
+
+        # Sample random times t
+        if self.time_sampling == "logit-normal":
+            # Logit-Normal sampling (m=0, std=1.0) to focus on mid-timesteps
+            u = torch.rand(batch_size, device=x1.device, dtype=x1.dtype)
+            t = torch.sigmoid(torch.randn_like(u))
+        else:
+            # Uniform sampling
+            t = torch.rand(batch_size, device=x1.device, dtype=x1.dtype)
 
         # Warp t for broadcasting to match x1 dimensions
         t_broadcast = t.view(batch_size, *([1] * (x1.ndim - 1)))
@@ -57,8 +95,17 @@ class ContinuousFlowMatching(nn.Module):
         # Predict velocity fields vt
         vt = model(xt, t, cond, **kwargs)
 
-        # Compute Mean Squared Error (MSE) loss
-        loss = nn.functional.mse_loss(vt, ut)
+        # Compute Mean Squared Error (MSE) loss without reduction
+        loss = nn.functional.mse_loss(vt, ut, reduction="none")
+
+        # Adaptive Loss Weighting (Min-SNR-gamma)
+        # wt = min(gamma, 1 / (sigma_t^2 + sigma_min^2))
+        sigma_t = 1.0 - t_broadcast
+        wt = 1.0 / (sigma_t**2 + self.sigma_min**2)
+        wt = torch.clamp(wt, max=self.gamma)
+
+        # Apply weights
+        loss = (loss * wt).mean()
         return loss
 
 
@@ -103,7 +150,7 @@ class EulerODESolver:
 
         for i in range(self.steps):
             t = t_seq[i]
-            t_tensor = torch.full((x0.shape[0],), t.item(), device=x0.device, dtype=x0.dtype)
+            t_tensor = t.expand(x0.shape[0]).contiguous()
 
             if torch.compiler.is_compiling() or hasattr(
                 torch.compiler, "cudagraph_mark_step_begin"
@@ -172,12 +219,8 @@ class HeunODESolver:
                 t_curr = t_seq[i]
                 t_next = t_seq[i + 1]
 
-                t_curr_tensor = torch.full(
-                    (x0.shape[0],), t_curr.item(), device=x0.device, dtype=x0.dtype
-                )
-                t_next_tensor = torch.full(
-                    (x0.shape[0],), t_next.item(), device=x0.device, dtype=x0.dtype
-                )
+                t_curr_tensor = t_curr.expand(x0.shape[0]).contiguous()
+                t_next_tensor = t_next.expand(x0.shape[0]).contiguous()
 
                 if torch.compiler.is_compiling() or hasattr(
                     torch.compiler, "cudagraph_mark_step_begin"
