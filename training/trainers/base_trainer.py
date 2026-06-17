@@ -82,6 +82,12 @@ class BaseFlowTrainer:
                 logger.info(
                     "\n" + prof.key_averages().table(sort_by="cuda_time_total", row_limit=10)
                 )
+                if torch.cuda.is_available():
+                    logger.info(
+                        f"Max CUDA Memory Allocated: {torch.cuda.max_memory_allocated() / (1024**3):.2f} GB | "
+                        f"Reserved: {torch.cuda.max_memory_reserved() / (1024**3):.2f} GB"
+                    )
+                    torch.cuda.reset_peak_memory_stats()
 
             self.profiler = torch.profiler.profile(
                 activities=[
