@@ -290,7 +290,7 @@ class FusedMambaScan1DFunction(torch.autograd.Function):
         B_batch, L, D = x.shape
         N = A.shape[1]
 
-        CHUNK_SIZE = 256
+        CHUNK_SIZE = 32
         num_chunks = (L + CHUNK_SIZE - 1) // CHUNK_SIZE
 
         chunk_states = torch.empty(
