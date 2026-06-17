@@ -46,6 +46,7 @@ class BaseFlowTrainer:
         gradient_accumulation_steps: int = 1,
         log_interval: int = 10,
         profiler_cfg: dict | None = None,
+        total_steps: int | None = None,
     ) -> None:
         """Initializes the BaseFlowTrainer.
 
@@ -64,6 +65,7 @@ class BaseFlowTrainer:
                 before an optimizer step.
             log_interval: Log training metrics every N steps.
             profiler_cfg: Configuration dictionary for torch.profiler.
+            total_steps: Total number of training steps for ETA calculation.
         """
         self.pipeline = pipeline
         self.cfm = cfm
@@ -73,6 +75,8 @@ class BaseFlowTrainer:
         self.gradient_accumulation_steps = max(1, gradient_accumulation_steps)
         self.log_interval = log_interval
         self.global_step = 0
+        self.total_steps = total_steps
+        self._ema_step_time = None
         self.profiler_cfg = profiler_cfg or {}
         self.profiler = None
 
@@ -247,13 +251,31 @@ class BaseFlowTrainer:
 
                 if self.global_step % self.log_interval == 0:
                     step_time = time.perf_counter() - step_start_time
+
+                    if self._ema_step_time is None:
+                        self._ema_step_time = step_time
+                    else:
+                        self._ema_step_time = 0.9 * self._ema_step_time + 0.1 * step_time
+
+                    eta_str = ""
+                    total_steps_str = ""
+                    if self.total_steps is not None:
+                        total_steps_str = f"/{self.total_steps}"
+                        remaining = max(0, self.total_steps - self.global_step)
+                        eta_seconds = remaining * self._ema_step_time
+                        import datetime
+
+                        eta_str = f" | eta={datetime.timedelta(seconds=int(eta_seconds))}"
+
                     avg = float(accum_loss) / self.gradient_accumulation_steps
                     logger.info(
-                        "Step %d | loss=%.4f | lr=%.2e | step_time=%.3fs",
+                        "Step %d%s | loss=%.4f | lr=%.2e | step_time=%.3fs%s",
                         self.global_step,
+                        total_steps_str,
                         avg,
                         self.optimizer.param_groups[0]["lr"],
                         step_time,
+                        eta_str,
                     )
 
                 total_loss += float(accum_loss)

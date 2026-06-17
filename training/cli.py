@@ -205,6 +205,9 @@ def main() -> None:
         elif precision == "fp16":
             pipeline = pipeline.to(dtype=torch.float16)
 
+        num_params = sum(p.numel() for p in pipeline.parameters())
+        logger.info("Model Pipeline initialized. Total parameters: %.2f M", num_params / 1e6)
+
         optimizer = bnb.optim.AdamW8bit(  # type: ignore
             pipeline.parameters(), lr=float(train_cfg["training"]["learning_rate"])
         )
@@ -243,6 +246,7 @@ def main() -> None:
             lr_scheduler=scheduler,
             gradient_accumulation_steps=grad_accum,
             profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
+            total_steps=num_training_steps // max(1, grad_accum),
         )
 
         if args.resume:
@@ -315,6 +319,9 @@ def main() -> None:
             model = model.to(dtype=torch.float16)
             teacher_model = teacher_model.to(dtype=torch.float16)
 
+        num_params = sum(p.numel() for p in model.parameters())
+        logger.info("Student Model initialized. Total parameters: %.2f M", num_params / 1e6)
+
         discriminator = PatchDiscriminator(in_channels=16)
         optimizer = bnb.optim.AdamW8bit(  # type: ignore
             model.parameters(), lr=float(train_cfg["training"]["learning_rate"])
@@ -355,6 +362,7 @@ def main() -> None:
             reward_weight=float(rt_cfg.get("reward_weight", 0.05)),
             lr_scheduler=scheduler,
             profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
+            total_steps=num_training_steps // max(1, grad_accum),
         )
 
         logger.info("Starting Distillation training loop for %d epochs...", num_epochs)
@@ -395,6 +403,9 @@ def main() -> None:
         elif precision == "fp16":
             model = model.to(dtype=torch.float16)
 
+        num_params = sum(p.numel() for p in model.parameters())
+        logger.info("Legacy Model initialized. Total parameters: %.2f M", num_params / 1e6)
+
         # Resume if path specified and exists
         start_epoch = 0
         if args.resume and os.path.exists(args.resume):
@@ -434,6 +445,7 @@ def main() -> None:
             lr_scheduler=scheduler,
             gradient_accumulation_steps=grad_accum,
             profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
+            total_steps=num_training_steps // max(1, grad_accum),
         )
 
         logger.info("Starting Base Flow Matching training loop for %d epochs...", num_epochs)

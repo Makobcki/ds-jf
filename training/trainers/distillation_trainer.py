@@ -47,6 +47,7 @@ class DistillationTrainer:
         gradient_accumulation_steps: int = 1,
         log_interval: int = 10,
         profiler_cfg: dict | None = None,
+        total_steps: int | None = None,
     ) -> None:
         """Initializes the DistillationTrainer."""
         self.student_pipeline = student_pipeline
@@ -83,6 +84,8 @@ class DistillationTrainer:
         self.gradient_accumulation_steps = max(1, gradient_accumulation_steps)
         self.log_interval = log_interval
         self.global_step = 0
+        self.total_steps = total_steps
+        self._ema_step_time = None
         self.profiler_cfg = profiler_cfg or {}
         self.profiler = None
 
@@ -320,15 +323,33 @@ class DistillationTrainer:
 
                 if self.global_step % self.log_interval == 0:
                     step_time = time.perf_counter() - step_start_time
+
+                    if self._ema_step_time is None:
+                        self._ema_step_time = step_time
+                    else:
+                        self._ema_step_time = 0.9 * self._ema_step_time + 0.1 * step_time
+
+                    eta_str = ""
+                    total_steps_str = ""
+                    if self.total_steps is not None:
+                        total_steps_str = f"/{self.total_steps}"
+                        remaining = max(0, self.total_steps - self.global_step)
+                        eta_seconds = remaining * self._ema_step_time
+                        import datetime
+
+                        eta_str = f" | eta={datetime.timedelta(seconds=int(eta_seconds))}"
+
                     avg_g = float(accum_g_loss) / self.gradient_accumulation_steps
                     avg_d = float(accum_d_loss) / self.gradient_accumulation_steps
                     logger.info(
-                        "Step %d | g_loss=%.4f | d_loss=%.4f | lr=%.2e | step_time=%.3fs",
+                        "Step %d%s | g_loss=%.4f | d_loss=%.4f | lr=%.2e | step_time=%.3fs%s",
                         self.global_step,
+                        total_steps_str,
                         avg_g,
                         avg_d,
                         self.optimizer_g.param_groups[0]["lr"],
                         step_time,
+                        eta_str,
                     )
 
                 total_g_loss += float(accum_g_loss)
