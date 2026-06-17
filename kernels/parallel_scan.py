@@ -128,6 +128,7 @@ def _fused_scan_bwd_kernel(
     B_ptr,
     C_ptr,
     chunk_states_ptr,
+    h_workspace_ptr,
     dy_ptr,
     grad_x_ptr,
     grad_dt_ptr,
@@ -161,6 +162,10 @@ def _fused_scan_bwd_kernel(
     stride_d_c = num_chunks * N
     stride_c_c = N
 
+    stride_b_w = D * CHUNK_SIZE * N
+    stride_d_w = CHUNK_SIZE * N
+    stride_l_w = N
+
     x_base = x_ptr + batch_idx * stride_b_x + d_idx
     dt_base = dt_ptr + batch_idx * stride_b_x + d_idx
     dy_base = dy_ptr + batch_idx * stride_b_x + d_idx
@@ -176,6 +181,7 @@ def _fused_scan_bwd_kernel(
     grad_A_base = grad_A_ptr + d_idx * N + n_offsets
 
     chunk_states_base = chunk_states_ptr + batch_idx * stride_b_c + d_idx * stride_d_c + n_offsets
+    h_workspace_base = h_workspace_ptr + batch_idx * stride_b_w + d_idx * stride_d_w + n_offsets
 
     dh = tl.zeros((BLOCK_N,), dtype=tl.float32)
     d_A_accum = tl.zeros((BLOCK_N,), dtype=tl.float32)
@@ -185,9 +191,21 @@ def _fused_scan_bwd_kernel(
         chunk_end = seq_len if c == num_chunks - 1 else (c + 1) * CHUNK_SIZE
 
         if c > 0:
-            h_chunk_start = tl.load(chunk_states_base + (c - 1) * stride_c_c, mask=mask_n)
+            h = tl.load(chunk_states_base + (c - 1) * stride_c_c, mask=mask_n)
         else:
-            h_chunk_start = tl.zeros((BLOCK_N,), dtype=tl.float32)
+            h = tl.zeros((BLOCK_N,), dtype=tl.float32)
+
+        for t in range(chunk_start, chunk_end):
+            x_val = tl.load(x_base + t * stride_l_x).to(tl.float32)
+            dt_val = tl.load(dt_base + t * stride_l_x).to(tl.float32)
+            B_val = tl.load(B_base + t * stride_l_B, mask=mask_n, other=0.0).to(tl.float32)
+
+            dt_soft = tl.where(dt_val > 20.0, dt_val, tl.log(1.0 + tl.exp(dt_val)))
+            dA = tl.exp(dt_soft * A_neg)
+            dB_x = dt_soft * B_val * x_val
+
+            h = dA * h + dB_x
+            tl.store(h_workspace_base + (t - chunk_start) * stride_l_w, h, mask=mask_n)
 
         for t in range(chunk_end - 1, chunk_start - 1, -1):
             dY = tl.load(dy_base + t * stride_l_x).to(tl.float32)
@@ -195,28 +213,22 @@ def _fused_scan_bwd_kernel(
 
             dh_t = dY * C_val + dh
 
-            # Recompute h_prev and h_t_val sequentially from chunk_start up to t
-            h_prev = h_chunk_start
-            for t_fwd in range(chunk_start, t):
-                x_val_fwd = tl.load(x_base + t_fwd * stride_l_x).to(tl.float32)
-                dt_val_fwd = tl.load(dt_base + t_fwd * stride_l_x).to(tl.float32)
-                B_val_fwd = tl.load(B_base + t_fwd * stride_l_B, mask=mask_n, other=0.0).to(tl.float32)
-
-                dt_soft_fwd = tl.where(dt_val_fwd > 20.0, dt_val_fwd, tl.log(1.0 + tl.exp(dt_val_fwd)))
-                dA_fwd = tl.exp(dt_soft_fwd * A_neg)
-                dB_x_fwd = dt_soft_fwd * B_val_fwd * x_val_fwd
-
-                h_prev = dA_fwd * h_prev + dB_x_fwd
+            h_t_val = tl.load(h_workspace_base + (t - chunk_start) * stride_l_w, mask=mask_n)
+            if t > chunk_start:
+                h_prev = tl.load(h_workspace_base + (t - 1 - chunk_start) * stride_l_w, mask=mask_n)
+            elif c > 0:
+                h_prev = tl.load(chunk_states_base + (c - 1) * stride_c_c, mask=mask_n)
+            else:
+                h_prev = tl.zeros((BLOCK_N,), dtype=tl.float32)
 
             x_val = tl.load(x_base + t * stride_l_x).to(tl.float32)
             dt_val = tl.load(dt_base + t * stride_l_x).to(tl.float32)
             B_val = tl.load(B_base + t * stride_l_B, mask=mask_n, other=0.0).to(tl.float32)
 
             dt_soft = tl.where(dt_val > 20.0, dt_val, tl.log(1.0 + tl.exp(dt_val)))
-            dt_soft_grad = 1.0 / (1.0 + tl.exp(-dt_val))
+            dt_soft_grad = tl.sigmoid(dt_val)
 
             dA_t = tl.exp(dt_soft * A_neg)
-            h_t_val = dA_t * h_prev + dt_soft * B_val * x_val
 
             d_dA = dh_t * h_prev
             d_dB_x = dh_t
@@ -244,6 +256,7 @@ def _fused_scan_bwd_kernel(
             tl.store(grad_dt_base + t * stride_l_x, d_dt)
 
     tl.atomic_add(grad_A_base, d_A_accum, mask=mask_n)
+
 
 class FusedMambaScan1DFunction(torch.autograd.Function):
     @staticmethod
@@ -283,6 +296,7 @@ class FusedMambaScan1DFunction(torch.autograd.Function):
         chunk_states = torch.empty(
             (B_batch, D, num_chunks, N), device=x.device, dtype=torch.float32
         )
+        h_workspace = torch.empty((B_batch, D, CHUNK_SIZE, N), device=x.device, dtype=torch.float32)
 
         BLOCK_N = triton.next_power_of_2(N)
         grid = (B_batch, D)
@@ -316,6 +330,7 @@ class FusedMambaScan1DFunction(torch.autograd.Function):
             B,
             C,
             chunk_states,
+            h_workspace,
             grad_y,
             grad_x,
             grad_dt,
