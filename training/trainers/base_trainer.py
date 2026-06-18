@@ -77,6 +77,7 @@ class BaseFlowTrainer:
         self.global_step = 0
         self.total_steps = total_steps
         self._ema_step_time = None
+        self._ema_loss: float | None = None
         self.profiler_cfg = profiler_cfg or {}
         self.profiler = None
 
@@ -268,11 +269,18 @@ class BaseFlowTrainer:
                         eta_str = f" | eta={datetime.timedelta(seconds=int(eta_seconds))}"
 
                     avg = float(accum_loss) / self.gradient_accumulation_steps
+
+                    # EMA smoothing for stable loss display
+                    if self._ema_loss is None:
+                        self._ema_loss = avg
+                    else:
+                        self._ema_loss = 0.9 * self._ema_loss + 0.1 * avg
+
                     logger.info(
                         "Step %d%s | loss=%.4f | lr=%.2e | step_time=%.3fs%s",
                         self.global_step,
                         total_steps_str,
-                        avg,
+                        self._ema_loss,
                         self.optimizer.param_groups[0]["lr"],
                         step_time,
                         eta_str,
