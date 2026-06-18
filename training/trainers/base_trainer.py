@@ -189,8 +189,8 @@ class BaseFlowTrainer:
             router_loss = torch.tensor(0.0, device=x1.device, dtype=x1.dtype)
             if hasattr(self.model, "backbone") and hasattr(self.model.backbone, "blocks"):
                 for block in self.model.backbone.blocks:  # type: ignore
-                    if hasattr(block, "ssm_mixer") and hasattr(block.ssm_mixer, "router"):
-                        router_loss += getattr(block.ssm_mixer.router, "load_balancing_loss", 0.0)
+                    if hasattr(block, "router"):
+                        router_loss += getattr(block.router, "load_balancing_loss", 0.0)
 
             # Weight for router loss could be configurable, e.g. 0.01
             router_weight = 0.01

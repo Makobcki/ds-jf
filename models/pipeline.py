@@ -460,8 +460,8 @@ class DSJFPipeline(nn.Module):
 
         if hasattr(inner_backbone, "blocks"):
             for block in inner_backbone.blocks:  # type: ignore
-                if hasattr(block, "ssm_mixer") and hasattr(block.ssm_mixer, "router"):
-                    router_loss += getattr(block.ssm_mixer.router, "load_balancing_loss", 0.0)
+                if hasattr(block, "router"):
+                    router_loss += getattr(block.router, "load_balancing_loss", 0.0)
 
         # 5. Combined loss
         total_loss = flow_loss + 0.02 * quant_loss + contrastive_loss + 0.01 * router_loss
