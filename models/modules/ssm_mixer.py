@@ -20,7 +20,7 @@ class Mamba2DMixer(nn.Module):
         d_conv: int = 4,
         expand: int = 2,
         scan_directions: int = 4,
-        ssm_version: str = "v1",
+        ssm_version: str = "ssd",
         dt_rank: int | str = "auto",
         n_heads: int | str = "auto",
     ) -> None:
@@ -101,15 +101,24 @@ class Mamba2DMixer(nn.Module):
 
         # Output projection
         self.out_proj = QuantizedLinear(self.inner_dim, dim, bias=False)
+        nn.init.zeros_(self.out_proj.weight)
+        if getattr(self.out_proj, "use_nvfp4", False):
+            self.out_proj._pack_weights()
 
-    def _run_scan(self, x_flat: torch.Tensor) -> torch.Tensor:
+    def _run_scan(self, x_flat: torch.Tensor, reverse: bool = False) -> torch.Tensor:
         """Helper to run v1 parallel scan."""
         b, l1, l2, d = x_flat.shape
         x_batched = x_flat.view(b * l1, l2, d)
 
+        if reverse:
+            x_batched = torch.flip(x_batched, dims=[1])
+
         proj = self.x_proj(x_batched)
         dt = self.dt_proj(x_batched)
         out_batched = self._associative_scan_1d(x_batched, dt, self.A_log, proj, proj)
+
+        if reverse:
+            out_batched = torch.flip(out_batched, dims=[1])
 
         return out_batched.view(b, l1, l2, d)
 
@@ -142,44 +151,6 @@ class Mamba2DMixer(nn.Module):
         y = fused_mamba_scan_1d(x_ssm, dt, A, B_parsed, C_parsed)
         return y
 
-    def _shift_grid(self, x: torch.Tensor, direction: str = "right") -> torch.Tensor:
-        """Shifts each row of the grid by its index to allow diagonal scans via column operations.
-
-        Args:
-            x: Tensor of shape (B, C, H, W).
-            direction: "right" for anti-diagonal, "left" for diagonal.
-
-        Returns:
-            Shifted grid of shape (B, C, H, W).
-        """
-        B, C, H, W = x.shape
-        shifts = torch.arange(H, device=x.device).unsqueeze(-1)
-        if direction == "left":
-            shifts = -shifts
-
-        indices = (torch.arange(W, device=x.device) - shifts) % W
-        indices = indices.view(1, 1, H, W).expand(B, C, H, W)
-        return torch.gather(x, dim=-1, index=indices)
-
-    def _unshift_grid(self, x: torch.Tensor, direction: str = "right") -> torch.Tensor:
-        """Reverses the grid row shifting operation.
-
-        Args:
-            x: Tensor of shape (B, C, H, W).
-            direction: "right" or "left".
-
-        Returns:
-            Unshifted grid of shape (B, C, H, W).
-        """
-        B, C, H, W = x.shape
-        shifts = torch.arange(H, device=x.device).unsqueeze(-1)
-        if direction == "left":
-            shifts = -shifts
-
-        indices = (torch.arange(W, device=x.device) + shifts) % W
-        indices = indices.view(1, 1, H, W).expand(B, C, H, W)
-        return torch.gather(x, dim=-1, index=indices)
-
     def forward(
         self,
         x: torch.Tensor,
@@ -210,7 +181,7 @@ class Mamba2DMixer(nn.Module):
         x_conv_out = self.conv2d(x_conv_in)
         x_conv_out = nn.functional.silu(x_conv_out)  # Activation
 
-        # 3. Parallel Scans (Horizontal, Vertical, and optionally Diagonal/Anti-Diagonal)
+        # 3. Parallel Scans (Horizontal, Vertical, and optionally Reversed)
         if self.ssm_version == "ssd":
             from kernels.fused_scan_2d import fused_2d_scan
 
@@ -236,27 +207,10 @@ class Mamba2DMixer(nn.Module):
             x_flat_v = x_conv_out.permute(0, 3, 2, 1).contiguous()  # (B, W, H, inner_dim)
             v_out = self._run_scan(x_flat_v)
 
-            # Diagonal and Anti-Diagonal scans if enabled
+            # Reversed scans if 4 directions
             if self.scan_directions == 4:
-                # Diagonal scan: Shift left, then scan columns (sequence length is H)
-                x_flat_d = (
-                    self._shift_grid(x_conv_out, "left").permute(0, 3, 2, 1).contiguous()
-                )  # (B, W, H, inner_dim)
-                d_out_flat = self._run_scan(x_flat_d)
-                d_out_grid = d_out_flat.permute(0, 3, 2, 1).contiguous()  # (B, C, H, W)
-                d_out = (
-                    self._unshift_grid(d_out_grid, "left").permute(0, 2, 3, 1).contiguous()
-                )  # (B, H, W, C)
-
-                # Anti-Diagonal scan: Shift right, then scan columns (sequence length is H)
-                x_flat_ad = (
-                    self._shift_grid(x_conv_out, "right").permute(0, 3, 2, 1).contiguous()
-                )  # (B, W, H, inner_dim)
-                ad_out_flat = self._run_scan(x_flat_ad)
-                ad_out_grid = ad_out_flat.permute(0, 3, 2, 1).contiguous()  # (B, C, H, W)
-                ad_out = (
-                    self._unshift_grid(ad_out_grid, "right").permute(0, 2, 3, 1).contiguous()
-                )  # (B, H, W, C)
+                h_out_rev = self._run_scan(x_flat_h, reverse=True)
+                v_out_rev = self._run_scan(x_flat_v, reverse=True)
 
             # 4. Combine scans based on routing weights
             if routing_weights is not None:
@@ -266,9 +220,11 @@ class Mamba2DMixer(nn.Module):
                     v_out = v_out.permute(0, 2, 1, 3).contiguous() * routing_weights[:, 1].view(
                         -1, 1, 1, 1
                     )
-                    d_out = d_out * routing_weights[:, 2].view(-1, 1, 1, 1)
-                    ad_out = ad_out * routing_weights[:, 3].view(-1, 1, 1, 1)
-                    fused = h_out + v_out + d_out + ad_out
+                    h_out_rev = h_out_rev * routing_weights[:, 2].view(-1, 1, 1, 1)
+                    v_out_rev = v_out_rev.permute(0, 2, 1, 3).contiguous() * routing_weights[
+                        :, 3
+                    ].view(-1, 1, 1, 1)
+                    fused = h_out + v_out + h_out_rev + v_out_rev
                 else:
                     # Fallback if routing weights has fewer routes
                     h_out = h_out * routing_weights[:, 0].view(-1, 1, 1, 1)
@@ -277,10 +233,15 @@ class Mamba2DMixer(nn.Module):
                     )
                     fused = h_out + v_out
                     if self.scan_directions == 4:
-                        fused = fused + d_out + ad_out
+                        fused = fused + h_out_rev + v_out_rev.permute(0, 2, 1, 3).contiguous()
             else:
                 if self.scan_directions == 4:
-                    fused = h_out + v_out.permute(0, 2, 1, 3).contiguous() + d_out + ad_out
+                    fused = (
+                        h_out
+                        + v_out.permute(0, 2, 1, 3).contiguous()
+                        + h_out_rev
+                        + v_out_rev.permute(0, 2, 1, 3).contiguous()
+                    )
                 else:
                     fused = h_out + v_out.permute(0, 2, 1, 3).contiguous()
 
