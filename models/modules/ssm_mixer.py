@@ -233,7 +233,11 @@ class Mamba2DMixer(nn.Module):
                     )
                     fused = h_out + v_out
                     if self.scan_directions == 4:
-                        fused = fused + h_out_rev + v_out_rev.permute(0, 2, 1, 3).contiguous()
+                        h_out_rev = h_out_rev * routing_weights[:, 0].view(-1, 1, 1, 1)
+                        v_out_rev = v_out_rev.permute(0, 2, 1, 3).contiguous() * routing_weights[
+                            :, 1
+                        ].view(-1, 1, 1, 1)
+                        fused = fused + h_out_rev + v_out_rev
             else:
                 if self.scan_directions == 4:
                     fused = (
