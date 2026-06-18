@@ -95,17 +95,12 @@ class ContinuousFlowMatching(nn.Module):
         # Predict velocity fields vt
         vt = model(xt, t, cond, **kwargs)
 
-        # Compute Mean Squared Error (MSE) loss without reduction
-        loss = nn.functional.mse_loss(vt, ut, reduction="none")
-
-        # Adaptive Loss Weighting (Min-SNR-gamma)
-        # wt = min(gamma, 1 / (sigma_t^2 + sigma_min^2))
-        sigma_t = 1.0 - t_broadcast
-        wt = 1.0 / (sigma_t**2 + self.sigma_min**2)
-        wt = torch.clamp(wt, max=self.gamma)
-
-        # Apply weights
-        loss = (loss * wt).mean()
+        # Compute Mean Squared Error (MSE) loss
+        # For Rectified Flow (ut = x1 - x0), the target velocity magnitude is
+        # independent of t, so uniform weighting across timesteps is correct.
+        # Min-SNR-gamma weighting is designed for DDPM-style diffusion and would
+        # create severe gradient imbalance here.
+        loss = nn.functional.mse_loss(vt, ut)
         return loss
 
 
