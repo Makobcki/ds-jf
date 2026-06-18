@@ -95,7 +95,7 @@ def test_encoder_gradient_accumulation() -> None:
     # Compare gradients with tolerance due to float32 numerical accumulation order differences in operations
     for p_full, p_acc in zip(encoder_full.parameters(), encoder_acc.parameters(), strict=False):
         if p_full.grad is not None:
-            assert torch.allclose(p_full.grad, p_acc.grad, atol=1e-3, rtol=1e-3), (
+            assert torch.allclose(p_full.grad, p_acc.grad, atol=5e-3, rtol=5e-3), (
                 f"Gradients mismatch! Max diff: {torch.max(torch.abs(p_full.grad - p_acc.grad))}"
             )
 

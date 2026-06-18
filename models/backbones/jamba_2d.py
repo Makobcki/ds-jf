@@ -11,42 +11,32 @@ from models.modules.kv_cache import KVCache
 from models.modules.ssm_mixer import Mamba2DMixer
 
 
-class SpatialAdaLNZero(nn.Module):
-    """Spatial Adaptive Layer Normalization (AdaLN-Zero) with coordinate density mapping.
+class AdaLNZero(nn.Module):
+    """Adaptive Layer Normalization (AdaLN-Zero) with global conditioning.
 
-    Injects spatial coordinates (x, y) and time/text conditioning into the block layers using weight modulation.
+    Injects global time/text conditioning into the block layers using weight modulation.
     """
 
     def __init__(self, dim: int) -> None:
-        """Initializes SpatialAdaLNZero.
+        """Initializes AdaLNZero.
 
         Args:
             dim: Input channel dimension.
         """
         super().__init__()
         self.dim = dim
-        # Linear layer to map coordinate density map to scale/shift/gating parameters
-        self.modulation_proj = nn.Sequential(
-            nn.Linear(2, dim),
-            nn.SiLU(),
-            nn.Linear(
-                dim, 9 * dim
-            ),  # scale/shift/gate for 3 modules (Self-Attention, Cross-Attention, SSM)
-        )
         # Projection layer for global conditioning embedding
         self.cond_proj = nn.Sequential(
             nn.SiLU(),
             nn.Linear(dim, 9 * dim),
         )
 
-        # Zero-initialize the last linear layers for identity mapping at initialization
-        nn.init.zeros_(self.modulation_proj[-1].weight)  # type: ignore
-        nn.init.zeros_(self.modulation_proj[-1].bias)  # type: ignore
+        # Zero-initialize the last linear layer for identity mapping at initialization
         nn.init.zeros_(self.cond_proj[-1].weight)  # type: ignore
         nn.init.zeros_(self.cond_proj[-1].bias)  # type: ignore
 
     def forward(
-        self, coords: torch.Tensor, cond_emb: torch.Tensor | None = None
+        self, cond_emb: torch.Tensor | None = None
     ) -> tuple[
         torch.Tensor,
         torch.Tensor,
@@ -58,22 +48,25 @@ class SpatialAdaLNZero(nn.Module):
         torch.Tensor,
         torch.Tensor,
     ]:
-        """Forward pass for the Spatial AdaLN-Zero normalization.
+        """Forward pass for the AdaLN-Zero normalization.
 
         Args:
-            coords: Coordinate maps of shape (B, N, 2) where each coordinate is (x, y).
             cond_emb: Optional joint conditioning embedding of shape (B, C).
 
         Returns:
             Tuple containing modulated scale/shift/gate parameters.
         """
-        # Map coordinates to AdaLN parameters
-        # coords shape: (B, N, 2) -> average/pool or per-token modulation
-        params = self.modulation_proj(coords)  # (B, N, 6 * dim)
-
         # Incorporate global time/text conditioning if present
         if cond_emb is not None:
-            params = params + self.cond_proj(cond_emb).unsqueeze(1)  # (B, 1, 9 * dim)
+            params = self.cond_proj(cond_emb).unsqueeze(1)  # (B, 1, 9 * dim)
+        else:
+            params = torch.zeros(
+                1,
+                1,
+                9 * self.dim,
+                device=self.cond_proj[-1].weight.device,
+                dtype=self.cond_proj[-1].weight.dtype,
+            )
 
         scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = params.chunk(
             9, dim=-1
@@ -82,12 +75,9 @@ class SpatialAdaLNZero(nn.Module):
         return scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s
 
 
-@torch.compile
 def fused_adaln_proj(
     x: torch.Tensor,
-    coords: torch.Tensor,
     cond_emb: torch.Tensor | None,
-    modulation_proj: nn.Sequential,
     cond_proj: nn.Sequential,
     weight: torch.Tensor,
     bias: torch.Tensor | None = None,
@@ -107,20 +97,32 @@ def fused_adaln_proj(
 ]:
     """Fuses AdaLN-Zero parameter calculation, application, and first linear projection.
 
-    Reduces memory bandwidth by calculating Spatial AdaLN-Zero maps and applying them
-    jointly with the input linear projection inside a compiled graph computation.
+    Reduces memory bandwidth by calculating AdaLN-Zero maps and applying them
+    jointly with the input linear projection via a custom Triton kernel.
     """
-    params = modulation_proj(coords)
     if cond_emb is not None:
-        params = params + cond_proj(cond_emb).unsqueeze(1)
+        params = cond_proj(cond_emb).unsqueeze(1)
+    else:
+        params = torch.zeros(x.shape[0], 1, 9 * x.shape[-1], device=x.device, dtype=x.dtype)
 
     scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = params.chunk(
         9, dim=-1
     )
 
-    x_norm = torch.nn.functional.layer_norm(x, (x.shape[-1],))
-    x_mod = x_norm * (1 + scale_a) + shift_a
-    qkv = torch.nn.functional.linear(x_mod, weight, bias)
+    from kernels.fused_ops import fused_adaln_zero_mamba_first_layer
+
+    batch_size, seq_len, dim = x.shape
+    scale_a_exp = scale_a.expand(batch_size, seq_len, dim).contiguous()
+    shift_a_exp = shift_a.expand(batch_size, seq_len, dim).contiguous()
+
+    qkv = typing.cast(typing.Callable[..., torch.Tensor], fused_adaln_zero_mamba_first_layer)(
+        x,
+        scale_a_exp,
+        shift_a_exp,
+        torch.ones_like(scale_a_exp),
+        weight,
+        bias,
+    )
 
     return qkv, (scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s)
 
@@ -157,8 +159,8 @@ class Jamba2DBlock(nn.Module):
         self.shift_size = shift_size
         self._attn_masks = {}  # Cache for Swin-style cyclic shift masks
 
-        # Spatial AdaLN-Zero for weight modulation and conditioning
-        self.spatial_norm = SpatialAdaLNZero(dim)
+        # AdaLN-Zero for weight modulation and conditioning
+        self.adaln = AdaLNZero(dim)
 
         # Local Dense Attention inside the block (SDPA → FlashAttention-2/3 on CUDA)
         self.cross_attn = CrossAttention(
@@ -176,7 +178,9 @@ class Jamba2DBlock(nn.Module):
         )
 
         # Inter-block SSM for global sequence and boundary crossing state transitions
-        self.ssm_mixer = Mamba2DMixer(dim=dim, state_dim=state_dim, scan_directions=scan_directions)
+        self.ssm_mixer = Mamba2DMixer(
+            dim=dim, state_dim=state_dim, scan_directions=scan_directions, ssm_version="v1"
+        )
 
         # Learned Scan Router for content-dependent dynamic scanning path routing
         self.router = LearnedScanRouter(in_channels=dim, num_routes=scan_directions)
@@ -301,14 +305,12 @@ class Jamba2DBlock(nn.Module):
             grid_dim = int(seq_len**0.5)
             h = w = grid_dim
 
-        # 1. Normalization & Spatial Modulation parameters using AdaLN-Zero
+        # 1. Normalization parameters using AdaLN-Zero
         # and 2. Local Dense Attention within blocks
         qkv, chunks = fused_adaln_proj(
             x,
-            coords,
             cond_emb,
-            self.spatial_norm.modulation_proj,
-            self.spatial_norm.cond_proj,
+            self.adaln.cond_proj,
             self.local_attn.in_proj.weight,
             self.local_attn.in_proj.bias,
         )
@@ -401,13 +403,17 @@ class Jamba2DBlock(nn.Module):
         # Use custom fused kernel to perform normalization and weight modulation for SSM
         from kernels.fused_ops import fused_adaln_zero_mamba_first_layer
 
+        # The fused kernel expects parameters to have the same sequence length as x
+        scale_s_exp = scale_s.expand(batch_size, seq_len, dim).contiguous()
+        shift_s_exp = shift_s.expand(batch_size, seq_len, dim).contiguous()
+
         x_ssm_in = typing.cast(
             typing.Callable[..., torch.Tensor], fused_adaln_zero_mamba_first_layer
         )(
             x,
-            scale_s,
-            shift_s,
-            torch.ones_like(scale_s),
+            scale_s_exp,
+            shift_s_exp,
+            torch.ones_like(scale_s_exp),
         )
         # SSM mixer expects (B, C, H, W)
         x_ssm_grid = x_ssm_in.view(batch_size, h, w, dim).permute(0, 3, 1, 2).contiguous()
@@ -587,30 +593,33 @@ class TimeStepEmbedding(nn.Module):
 class DualSpaceJambaFlow(nn.Module):
     """Wrapper model class that embeds input latents, integrates time step and text conditioning, runs the Jamba-2D backbone, and projects back."""
 
-    def __init__(self, backbone: Jamba2DBackbone, latent_channels: int = 16) -> None:
+    def __init__(
+        self, backbone: Jamba2DBackbone, latent_channels: int = 16, patch_size: int = 2
+    ) -> None:
         """Initializes the wrapper.
 
         Args:
             backbone: The Jamba2DBackbone instance.
             latent_channels: Dimensionality of latent channels.
+            patch_size: Patch size to reduce sequence length (default: 2).
         """
         super().__init__()
         self.backbone = backbone
         self.dim = backbone.dim
         self.latent_channels = latent_channels
+        self.patch_size = patch_size
 
-        # Input projection: projects (B, latent_channels, H, W) to (B, H*W, dim)
-        self.input_proj = nn.Linear(latent_channels, self.dim)
+        # Input projection: projects patches to dim
+        self.input_proj = nn.Linear(latent_channels * patch_size * patch_size, self.dim)
 
         # Time embedding
         self.time_embed = TimeStepEmbedding(self.dim)
 
         # Text conditioning embedding projection
-        # Input text embedding: (B, 77, 1024) -> project pooled text embedding to self.dim
         self.text_proj = nn.Linear(1024, self.dim)
 
-        # Output projection: projects (B, H*W, dim) back to (B, latent_channels, H, W)
-        self.output_proj = nn.Linear(self.dim, latent_channels)
+        # Output projection: projects dim back to patches
+        self.output_proj = nn.Linear(self.dim, latent_channels * patch_size * patch_size)
 
     def forward(
         self,
@@ -634,11 +643,20 @@ class DualSpaceJambaFlow(nn.Module):
         if x.ndim != 4:
             raise ValueError(f"DualSpaceJambaFlow expects 4D input (B, C, H, W), got {x.ndim}D")
         b, c, h, w = x.shape
-        # Reshape: (B, C, H, W) -> (B, H*W, C)
-        x_flat = x.view(b, c, h * w).permute(0, 2, 1).contiguous()
+        p = self.patch_size
+
+        # Ensure divisibility
+        if h % p != 0 or w % p != 0:
+            raise ValueError(f"Input dimensions ({h}, {w}) must be divisible by patch_size {p}")
+
+        h_p, w_p = h // p, w // p
+
+        # Patchify: (B, C, H, W) -> (B, C, H/p, p, W/p, p) -> (B, H/p * W/p, C * p * p)
+        x_patched = x.view(b, c, h_p, p, w_p, p)
+        x_patched = x_patched.permute(0, 2, 4, 1, 3, 5).contiguous().view(b, h_p * w_p, c * p * p)
 
         # 2. Project input to model dimension
-        x_proj = self.input_proj(x_flat)  # (B, H*W, dim)
+        x_proj = self.input_proj(x_patched)  # (B, H/p*W/p, dim)
 
         # 3. Compute conditioning embedding
         # Time step embedding
@@ -649,14 +667,22 @@ class DualSpaceJambaFlow(nn.Module):
         # Joint conditioning embedding
         cond_emb = time_emb + text_emb  # (B, dim)
 
-        # 4. Pass through backbone (coordinates will be generated by the backbone)
+        # 4. Pass through backbone
         backbone_out = self.backbone(
-            x_proj, coords=None, cond_emb=cond_emb, text_cond=cond, h=h, w=w, kv_caches=kv_caches
-        )  # (B, H*W, dim)
+            x_proj,
+            coords=None,
+            cond_emb=cond_emb,
+            text_cond=cond,
+            h=h_p,
+            w=w_p,
+            kv_caches=kv_caches,
+        )  # (B, H/p*W/p, dim)
 
-        # 6. Project back to latent channels and reshape
-        out_flat = self.output_proj(backbone_out)  # (B, H*W, C_latent)
+        # 6. Project back and Unpatchify
+        out_flat = self.output_proj(backbone_out)  # (B, H/p*W/p, C * p * p)
 
-        out = out_flat.permute(0, 2, 1).contiguous().view(b, c, h, w)
+        # (B, H/p, W/p, C, p, p) -> (B, C, H/p, p, W/p, p) -> (B, C, H, W)
+        out = out_flat.view(b, h_p, w_p, c, p, p)
+        out = out.permute(0, 3, 1, 4, 2, 5).contiguous().view(b, c, h, w)
 
         return out
