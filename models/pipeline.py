@@ -96,7 +96,9 @@ class DSJFPipeline(nn.Module):
 
         if self.compile_backbone:
             # Enforce SRAM Residency via Operator Fusion
-            self.backbone = torch.compile(self.backbone, mode="max-autotune", dynamic=True)
+            # Using mode="default" instead of "max-autotune" to prevent massive VRAM spikes
+            # from parallel Triton benchmarking subprocesses on consumer GPUs.
+            self.backbone = torch.compile(self.backbone, mode="default", dynamic=True)
 
     @classmethod
     def from_config(
@@ -136,6 +138,7 @@ class DSJFPipeline(nn.Module):
         head_dim = m["attention"]["head_dim"]
         state_dim = m["ssm_mixer"]["state_dim"]
         scan_directions = m["ssm_mixer"]["scan_directions"]
+        patch_size = m.get("patch_size", 2)  # Default patch_size to 2 for VRAM savings
 
         # Latent channels from quantization config or default
         latent_channels = 16  # Matching encoder spatial_dim default
@@ -155,6 +158,7 @@ class DSJFPipeline(nn.Module):
         backbone = DualSpaceJambaFlow(
             backbone=jamba_backbone,
             latent_channels=latent_channels,
+            patch_size=patch_size,
         )
 
         decoder = LatentDecoder(spatial_dim=latent_channels)
@@ -448,8 +452,14 @@ class DSJFPipeline(nn.Module):
 
         # Collect Load Balancing Loss from routers
         router_loss = torch.tensor(0.0, device=x1.device, dtype=x1.dtype)
-        if hasattr(self.backbone, "blocks"):
-            for block in self.backbone.blocks:  # type: ignore
+
+        # Unwrap DualSpaceJambaFlow to get to Jamba2DBackbone where blocks are defined
+        inner_backbone = self.backbone
+        if hasattr(inner_backbone, "backbone"):
+            inner_backbone = inner_backbone.backbone
+
+        if hasattr(inner_backbone, "blocks"):
+            for block in inner_backbone.blocks:  # type: ignore
                 if hasattr(block, "ssm_mixer") and hasattr(block.ssm_mixer, "router"):
                     router_loss += getattr(block.ssm_mixer.router, "load_balancing_loss", 0.0)
 

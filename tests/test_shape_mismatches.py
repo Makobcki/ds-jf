@@ -14,7 +14,7 @@ from models.modules.ssm_mixer import Mamba2DMixer
 def test_ssm_mixer_shape_mismatches() -> None:
     """Tests Mamba2DMixer with odd dimensions, non-square shapes, and extreme grid sizes."""
     # 1. Non-square grid: 7 x 13
-    mixer = Mamba2DMixer(dim=16, state_dim=8, d_conv=3)
+    mixer = Mamba2DMixer(dim=16, state_dim=8, d_conv=3, ssm_version="v1")
     x = torch.randn(2, 16, 7, 13)
     out = mixer(x)
     assert out.shape == x.shape, f"Expected {x.shape}, got {out.shape}"
