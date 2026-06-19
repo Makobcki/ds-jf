@@ -54,7 +54,24 @@ def apply_quantization(model: nn.Module, quant_config: dict[str, Any]) -> nn.Mod
     """
     weight_precision = quant_config.get("weight_precision", "NVFP8")
     activation_precision = quant_config.get("activation_precision", "MXFP8")
-    whitelist = quant_config.get("whitelist_layers", [])
+    whitelist = quant_config.get("whitelist_layers", []).copy()
+
+    # Process dynamic whitelist mappings like "first_denoise" and "last_denoise"
+    max_block = -1
+    if "first_denoise" in whitelist or "last_denoise" in whitelist:
+        for name, _ in model.named_modules():
+            if "blocks." in name:
+                parts = name.split("blocks.")[1].split(".")
+                if parts[0].isdigit():
+                    max_block = max(max_block, int(parts[0]))
+
+    if "first_denoise" in whitelist:
+        whitelist.append("blocks.0.")
+    if "last_denoise" in whitelist:
+        if max_block >= 0:
+            whitelist.append(f"blocks.{max_block}.")
+        else:
+            logger.warning("last_denoise specified but no blocks found in model.")
 
     if weight_precision in ("BF16", "FP16", "FP32"):
         # No quantization requested

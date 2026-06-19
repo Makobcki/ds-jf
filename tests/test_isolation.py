@@ -17,32 +17,25 @@ class DummyNetwork(nn.Module):
         self.embedding_proj = nn.Linear(32, 64)
 
         # Backbone block
-        self.backbone = nn.ModuleDict(
-            {
-                "blocks": nn.ModuleList(
-                    [
-                        nn.ModuleDict(
+        blocks_list = []
+        for i in range(3):
+            blocks_list.append(
+                nn.ModuleDict(
+                    {
+                        "local_attn": nn.ModuleDict(
                             {
-                                "local_attn": nn.ModuleDict(
-                                    {
-                                        "q_proj": nn.Linear(64, 64),
-                                        "k_proj": nn.Linear(64, 64),
-                                        "out_proj": nn.Linear(64, 64),
-                                    }
-                                ),
-                                "ssm": nn.ModuleDict(
-                                    {"x_proj": nn.Linear(64, 128), "dt_proj": nn.Linear(64, 64)}
-                                ),
+                                "q_proj": nn.Linear(64, 64),
+                                "k_proj": nn.Linear(64, 64),
+                                "out_proj": nn.Linear(64, 64),
                             }
-                        )
-                    ]
+                        ),
+                        "ssm": nn.ModuleDict(
+                            {"x_proj": nn.Linear(64, 128), "dt_proj": nn.Linear(64, 64)}
+                        ),
+                    }
                 )
-            }
-        )
-
-        # Should be kept in BF16/FP32
-        self.first_denoise = nn.Linear(64, 64)
-        self.last_denoise_proj = nn.Linear(64, 32)
+            )
+        self.backbone = nn.ModuleDict({"blocks": nn.ModuleList(blocks_list)})
 
 
 def test_apply_quantization_whitelisting():
@@ -55,8 +48,10 @@ def test_apply_quantization_whitelisting():
     }
 
     # Store old weight references to verify copying
-    old_q_weight = model.backbone["blocks"][0]["local_attn"]["q_proj"].weight.clone()
-    old_first_denoise = model.first_denoise.weight.clone()
+    old_emb_weight = model.embedding_proj.weight.clone()
+    old_q_weight_0 = model.backbone["blocks"][0]["local_attn"]["q_proj"].weight.clone()
+    old_q_weight_1 = model.backbone["blocks"][1]["local_attn"]["q_proj"].weight.clone()
+    old_q_weight_2 = model.backbone["blocks"][2]["local_attn"]["q_proj"].weight.clone()
 
     model = apply_quantization(model, quant_config)
 
@@ -64,27 +59,33 @@ def test_apply_quantization_whitelisting():
     assert isinstance(model.embedding_proj, nn.Linear)
     assert not isinstance(model.embedding_proj, QuantizedLinear)
 
-    assert isinstance(model.first_denoise, nn.Linear)
-    assert not isinstance(model.first_denoise, QuantizedLinear)
+    # first_denoise matches blocks.0
+    q_proj_0 = model.backbone["blocks"][0]["local_attn"]["q_proj"]
+    assert isinstance(q_proj_0, nn.Linear)
+    assert not isinstance(q_proj_0, QuantizedLinear)
 
-    assert isinstance(model.last_denoise_proj, nn.Linear)
-    assert not isinstance(model.last_denoise_proj, QuantizedLinear)
+    # last_denoise matches blocks.2
+    q_proj_2 = model.backbone["blocks"][2]["local_attn"]["q_proj"]
+    assert isinstance(q_proj_2, nn.Linear)
+    assert not isinstance(q_proj_2, QuantizedLinear)
 
-    # Check quantized layers
-    q_proj = model.backbone["blocks"][0]["local_attn"]["q_proj"]
-    assert isinstance(q_proj, QuantizedLinear)
-    assert q_proj.precision == "NVFP8"
+    # Check quantized layers (middle block)
+    q_proj_1 = model.backbone["blocks"][1]["local_attn"]["q_proj"]
+    assert isinstance(q_proj_1, QuantizedLinear)
+    assert q_proj_1.precision == "NVFP8"
 
-    x_proj = model.backbone["blocks"][0]["ssm"]["x_proj"]
-    assert isinstance(x_proj, QuantizedLinear)
+    x_proj_1 = model.backbone["blocks"][1]["ssm"]["x_proj"]
+    assert isinstance(x_proj_1, QuantizedLinear)
 
     # Verify weights were copied correctly
-    if q_proj.use_fp8:
-        assert torch.allclose(q_proj.weight, old_q_weight)
-    else:
-        assert torch.allclose(q_proj.weight, old_q_weight)
+    assert torch.allclose(model.embedding_proj.weight, old_emb_weight)
+    assert torch.allclose(q_proj_0.weight, old_q_weight_0)
+    assert torch.allclose(q_proj_2.weight, old_q_weight_2)
 
-    assert torch.allclose(model.first_denoise.weight, old_first_denoise)
+    if q_proj_1.use_fp8:
+        assert torch.allclose(q_proj_1.weight, old_q_weight_1)
+    else:
+        assert torch.allclose(q_proj_1.weight, old_q_weight_1)
 
 
 def test_apply_quantization_bf16_skip():
