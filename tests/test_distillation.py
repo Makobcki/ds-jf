@@ -137,3 +137,39 @@ def test_contrastive_loss_forward_backward() -> None:
     loss.backward()
     assert image_features.grad is not None, "Gradient was not backpropagated"
     assert not torch.isnan(image_features.grad).any()
+
+
+def test_vgg_perceptual_loss_forward() -> None:
+    """Verifies that VGGPerceptualLoss computes loss correctly."""
+    from training.losses.perceptual import VGGPerceptualLoss
+
+    # Test fallback with latents
+    batch_size = 2
+    c, h, w = 16, 32, 32
+    input_latents = torch.randn(batch_size, c, h, w, requires_grad=True)
+    target_latents = torch.randn(batch_size, c, h, w)
+
+    loss_fn = VGGPerceptualLoss(decoder=None)
+    loss = loss_fn(input_latents, target_latents)
+
+    assert loss.ndim == 0, "Loss should be a scalar tensor"
+    assert not torch.isnan(loss), "Perceptual loss is NaN"
+
+    loss.backward()
+    assert input_latents.grad is not None, "Gradient was not backpropagated"
+    assert not torch.isnan(input_latents.grad).any()
+
+    # Test with 3 channel inputs (actual images)
+    c, h, w = 3, 224, 224
+    input_images = torch.randn(batch_size, c, h, w, requires_grad=True)
+    target_images = torch.randn(batch_size, c, h, w)
+
+    loss_fn = VGGPerceptualLoss(decoder=None)
+    loss = loss_fn(input_images, target_images)
+
+    assert loss.ndim == 0, "Loss should be a scalar tensor"
+    assert not torch.isnan(loss), "Perceptual loss is NaN"
+
+    loss.backward()
+    assert input_images.grad is not None, "Gradient was not backpropagated"
+    assert not torch.isnan(input_images.grad).any()
