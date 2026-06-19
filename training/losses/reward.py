@@ -18,14 +18,16 @@ class RewardLoss(nn.Module):
     using policy gradients or surrogate differentiable networks.
     """
 
-    def __init__(self, reward_model_name: str = "ImageReward") -> None:
+    def __init__(self, reward_model_name: str = "ImageReward", theta_margin: float = 2.0) -> None:
         """Initializes RewardLoss.
 
         Args:
             reward_model_name: Preference model name.
+            theta_margin: Margin for ReFL Hinge loss.
         """
         super().__init__()
         self.reward_model_name = reward_model_name
+        self.theta_margin = theta_margin
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
 
         if RM is not None:
@@ -90,7 +92,7 @@ class RewardLoss(nn.Module):
                 text_inputs.input_ids, text_inputs.attention_mask, preprocessed_images
             )
             # ReFL Hinge Loss-style: maximize reward by minimizing negative reward
-            loss = F.relu(-rewards + 2.0).mean()
+            loss = F.relu(-rewards + self.theta_margin).mean()
             return loss
 
         # Fallback to mock critic

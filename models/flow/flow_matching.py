@@ -1,6 +1,7 @@
 """Continuous Flow Matching (CFM) implementation and ODE Solvers."""
 
 import contextlib
+import logging
 import typing
 from typing import Any
 
@@ -8,6 +9,8 @@ import numpy as np
 import ot
 import torch
 import torch.nn as nn
+
+logger = logging.getLogger(__name__)
 
 
 class ContinuousFlowMatching(nn.Module):
@@ -144,6 +147,7 @@ class EulerODESolver:
             t_seq = t_seq.flip(0)
 
         for i in range(self.steps):
+            logger.info(f"Step [{i + 1}/{self.steps}] (NFE: {i + 1})")
             t = t_seq[i]
             t_tensor = t.expand(x0.shape[0]).contiguous()
 
@@ -211,6 +215,7 @@ class HeunODESolver:
                 t_seq = t_seq.flip(0)
 
             for i in range(self.steps):
+                logger.info(f"Step [{i + 1}/{self.steps}] (NFE: {(i + 1) * 2})")
                 t_curr = t_seq[i]
                 t_next = t_seq[i + 1]
 
@@ -234,7 +239,11 @@ class HeunODESolver:
                         torch.compiler.cudagraph_mark_step_begin()
 
                 # Corrector step
-                vt_next = model(x_pred, t_next_tensor, cond, **kwargs)
+                kwargs_corrector = kwargs.copy()
+                if reverse and "kv_caches" in kwargs_corrector:
+                    kwargs_corrector.pop("kv_caches")
+
+                vt_next = model(x_pred, t_next_tensor, cond, **kwargs_corrector)
                 xt = xt + step_dir * 0.5 * (vt_curr + vt_next)
 
             return xt.to(x0_orig_dtype)

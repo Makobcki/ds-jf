@@ -2,7 +2,7 @@ training:
   learning_rate: 2.0e-4
   batch_size: 4
   num_workers: 8
-  num_epochs: 4
+  num_epochs: 8
   precision: "bf16"
   grad_clip: 1.0
   gradient_accumulation_steps: 4
@@ -10,7 +10,7 @@ training:
   logging:
     log_interval: 2
     profiler:
-      enabled: true
+      enabled: false
       wait: 1
       warmup: 1
       active: 2
@@ -36,3 +36,4 @@ training:
     reward_model: "ImageReward"
     reward_weight: 0.05
     dpo_beta: 0.1
+    theta_margin: 2.0
