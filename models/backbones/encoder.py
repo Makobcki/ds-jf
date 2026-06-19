@@ -128,7 +128,7 @@ class UnifiedDualHeadEncoder(nn.Module):
 
         if img.device.type == "cuda":
             if self.stream_sem is None or self.stream_sem.device != img.device:
-                self.stream_sem = torch.cuda.Stream(device=img.device)
+                self.stream_sem = torch.cuda.Stream(device=img.device, priority=-1)
 
             # Ensure Semantic stream waits for trunk features to be ready in the default stream
             self.stream_sem.wait_stream(torch.cuda.current_stream())
