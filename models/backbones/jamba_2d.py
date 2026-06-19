@@ -1,14 +1,50 @@
 """Jamba-2D Block-level Backbone utilizing Dense Attention, Inter-block SSM, and Spatial AdaLN-Zero."""
 
+import contextlib
 import typing
 
 import torch
 import torch.nn as nn
 
-from models.modules.attention import CrossAttention, FlashDenseAttention, SparseGlobalAttention
+from models.modules.attention import (
+    CrossAttention,
+    FlashDenseAttention,
+    RingAttention,
+    SparseGlobalAttention,
+)
 from models.modules.controller import LearnedScanRouter
 from models.modules.kv_cache import KVCache
 from models.modules.ssm_mixer import Mamba2DMixer
+
+try:
+    from kernels.fp8_quantize import compress_weight_to_fp8, dequantize_from_fp8
+
+    HAS_FP8 = True
+except ImportError:
+    HAS_FP8 = False
+
+
+@contextlib.contextmanager
+def mxfp8_activation_checkpointing(enabled: bool) -> typing.Iterator[None]:
+    """Context manager to compress saved tensors to MXFP8 during forward pass."""
+    if not enabled or not HAS_FP8:
+        yield
+        return
+
+    def pack(x: torch.Tensor) -> typing.Any:
+        if x.dtype in (torch.float16, torch.bfloat16, torch.float32) and x.numel() > 1024:
+            x_fp8, scale = compress_weight_to_fp8(x)
+            return (True, x_fp8, scale, x.dtype)
+        return (False, x)
+
+    def unpack(packed: typing.Any) -> torch.Tensor:
+        if packed[0]:
+            _, x_fp8, scale, dtype = packed
+            return dequantize_from_fp8(x_fp8, scale, out_dtype=dtype)
+        return packed[1]
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, unpack):
+        yield
 
 
 class AdaLNZero(nn.Module):
@@ -455,6 +491,7 @@ class Jamba2DBackbone(nn.Module):
         super().__init__()
         self.dim = dim
         self.num_layers = num_layers
+        self.activation_precision = "BF16"
 
         # List of block-level blocks
         self.blocks = nn.ModuleList(
@@ -474,6 +511,11 @@ class Jamba2DBackbone(nn.Module):
 
         # Bottleneck stage: Global attention to capture long-range coherence
         self.global_attn = SparseGlobalAttention(
+            dim=dim,
+            num_heads=num_heads,
+            head_dim=head_dim,
+        )
+        self.ring_attn = RingAttention(
             dim=dim,
             num_heads=num_heads,
             head_dim=head_dim,
@@ -528,9 +570,15 @@ class Jamba2DBackbone(nn.Module):
             if self.training and getattr(self, "use_checkpoint", True) and layer_cache is None:
                 from torch.utils.checkpoint import checkpoint
 
-                x = checkpoint(  # type: ignore
-                    block, x, coords, cond_emb, text_cond, h, w, use_reentrant=False
+                use_mxfp8 = getattr(self, "activation_precision", "BF16") in (
+                    "MXFP8",
+                    "FP8",
+                    "NVFP8",
                 )
+                with mxfp8_activation_checkpointing(use_mxfp8):
+                    x = checkpoint(  # type: ignore
+                        block, x, coords, cond_emb, text_cond, h, w, use_reentrant=False
+                    )
             else:
                 x = block(
                     x,
@@ -544,7 +592,40 @@ class Jamba2DBackbone(nn.Module):
 
         # Final global bottleneck attention block
         x_norm = self.norm(x)
-        global_context = self.global_attn(x_norm)
+
+        import torch.distributed as dist
+
+        cp_group = None
+        try:
+            from training.utils.topology import get_cp_group
+
+            cp_group = get_cp_group()
+        except ImportError:
+            pass
+
+        if cp_group is not None and dist.is_initialized() and dist.get_world_size(cp_group) > 1:
+            rank = dist.get_rank(cp_group)
+            world_size = dist.get_world_size(cp_group)
+
+            # Shard sequence for Context Parallelism
+            chunk_size = seq_len // world_size
+            if seq_len % world_size != 0:
+                raise ValueError(
+                    f"Sequence length {seq_len} not divisible by CP world size {world_size}"
+                )
+
+            x_local = x_norm[:, rank * chunk_size : (rank + 1) * chunk_size, :]
+
+            # Compute exact global attention via Ring Attention
+            local_context = self.ring_attn(x_local, group=cp_group)
+
+            # All-gather the results back to the full sequence
+            tensor_list = [torch.empty_like(local_context) for _ in range(world_size)]
+            dist.all_gather(tensor_list, local_context, group=cp_group)
+            global_context = torch.cat(tensor_list, dim=1)
+        else:
+            global_context = self.global_attn(x_norm)
+
         x = x + global_context
 
         return x
