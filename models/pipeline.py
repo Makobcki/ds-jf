@@ -188,12 +188,15 @@ class DSJFPipeline(nn.Module):
         # Phase 3.2: Critical Layer Isolation (Dynamic Precision Routing)
         # Quantization config lives inside model: in the YAML, fallback to top-level for compat
         kv_cache_precision = "BF16"
+        activation_precision = "BF16"
         quant_cfg = m.get("quantization", model_cfg.get("quantization"))
         if quant_cfg is not None:
             pipeline = typing.cast("DSJFPipeline", apply_quantization(pipeline, quant_cfg))
             kv_cache_precision = quant_cfg.get("kv_cache_precision", "BF16")
+            activation_precision = quant_cfg.get("activation_precision", "BF16")
 
         pipeline.kv_cache_precision = kv_cache_precision
+        pipeline.backbone.backbone.activation_precision = activation_precision
 
         return pipeline
 
