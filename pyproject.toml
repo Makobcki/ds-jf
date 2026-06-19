@@ -23,6 +23,8 @@ dependencies = [
     "torchvision",
     "webdataset",
     "google-antigravity>=0.1.0",
+    "POT",
+    "bitsandbytes",
 ]
 
 [project.optional-dependencies]
@@ -50,6 +52,8 @@ all = [
     "pre-commit",
     "transformer-engine",
     "webdataset",
+    "POT",
+    "bitsandbytes",
 ]
 
 [project.scripts]
@@ -60,6 +64,7 @@ ds-prepare-text-cache = "data.utils.prepare_text_cache:main"
 ds-prepare-training-cache = "data.utils.prepare_training_cache:main"
 ds-eval = "training.cli:eval_main"
 ds-cache-validate = "data.utils.validate_cache:main"
+ds-benchmark = "scripts.benchmark_latency:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

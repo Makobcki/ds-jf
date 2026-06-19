@@ -37,7 +37,7 @@ def main() -> None:
     pipeline = pipeline.to(device)
     pipeline.eval()
 
-    latent_size = args.height // 16  # approximate
+    latent_size = args.height // 4  # based on 4x encoder downsampling
 
     text_embs = pipeline._make_dummy_text_embeddings(args.batch_size, device=device)
 
