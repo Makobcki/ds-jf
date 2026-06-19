@@ -9,6 +9,7 @@ import torch.nn as nn
 import torch.profiler
 from torch.utils.data import DataLoader
 
+from models.flow.flow_matching import HeunODESolver
 from training.logger import setup_logger
 from training.losses.adversarial import PatchDiscriminatorLoss
 from training.losses.reward import RewardLoss
@@ -123,8 +124,6 @@ class DistillationTrainer:
             self.profiler.start()
 
         if solver is None:
-            from models.flow.flow_matching import HeunODESolver
-
             self.solver = HeunODESolver(steps=4)
         else:
             self.solver = solver
@@ -145,8 +144,15 @@ class DistillationTrainer:
                     self.teacher = self.teacher.to(f"cuda:{local_rank}")
                 if self.perceptual_loss is not None:
                     self.perceptual_loss = self.perceptual_loss.to(f"cuda:{local_rank}")
+            try:
+                from training.utils.topology import get_dp_group
+
+                dp_group = get_dp_group()
+            except ImportError:
+                dp_group = None
+
             if self.student.__class__.__name__ != "FullyShardedDataParallel":
-                self.student = FSDP(self.student)
+                self.student = FSDP(self.student, process_group=dp_group)
                 if optimizer_g is not None:
                     optimizer_g = optimizer_g.__class__(
                         self.student.parameters(), **optimizer_g.defaults
@@ -154,7 +160,7 @@ class DistillationTrainer:
                     if lr_scheduler is not None:
                         lr_scheduler.optimizer = optimizer_g
             if self.discriminator.__class__.__name__ != "FullyShardedDataParallel":
-                self.discriminator = FSDP(self.discriminator)
+                self.discriminator = FSDP(self.discriminator, process_group=dp_group)
                 if optimizer_d is not None:
                     optimizer_d = optimizer_d.__class__(
                         self.discriminator.parameters(), **optimizer_d.defaults
@@ -224,8 +230,6 @@ class DistillationTrainer:
 
         # Teacher's trajectory (50-steps simulation or cached teacher output)
         with torch.no_grad():
-            from models.flow.flow_matching import HeunODESolver
-
             teacher_solver = getattr(self, "teacher_solver", None)
             if teacher_solver is None:
                 teacher_steps = getattr(self, "teacher_steps", 50)

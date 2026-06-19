@@ -127,12 +127,19 @@ class BaseFlowTrainer:
         if dist.is_initialized():
             from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
 
+            try:
+                from training.utils.topology import get_dp_group
+
+                dp_group = get_dp_group()
+            except ImportError:
+                dp_group = None
+
             if self.model.__class__.__name__ != "FullyShardedDataParallel":
                 local_rank = int(os.environ.get("LOCAL_RANK", 0))
                 if torch.cuda.is_available():
                     torch.cuda.set_device(local_rank)
                     self.model = self.model.to(f"cuda:{local_rank}")
-                self.model = FSDP(self.model)
+                self.model = FSDP(self.model, process_group=dp_group)
                 if optimizer is not None:
                     optimizer = optimizer.__class__(self.model.parameters(), **optimizer.defaults)
                     if lr_scheduler is not None:

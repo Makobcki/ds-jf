@@ -192,6 +192,15 @@ def main() -> None:
     validate_training_config(train_cfg)
     logger.info("Configurations validated successfully.")
 
+    import torch.distributed as dist
+
+    if dist.is_initialized():
+        from training.utils.topology import init_topology_aware_groups
+
+        cp_size = train_cfg.get("training", {}).get("context_parallel_size", 1)
+        init_topology_aware_groups(cp_size=cp_size)
+        logger.info(f"Initialized topology aware groups with cp_size={cp_size}")
+
     precision = train_cfg["training"].get("precision", "bf16")
     if precision == "bf16":
         dataset_dtype = torch.bfloat16
