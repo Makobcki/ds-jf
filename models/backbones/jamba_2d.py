@@ -119,7 +119,7 @@ def fused_adaln_proj(
         x,
         scale_a_exp,
         shift_a_exp,
-        torch.ones_like(scale_a_exp),
+        None,
         weight,
         bias,
     )
@@ -413,7 +413,7 @@ class Jamba2DBlock(nn.Module):
             x,
             scale_s_exp,
             shift_s_exp,
-            torch.ones_like(scale_s_exp),
+            None,
         )
         # SSM mixer expects (B, C, H, W)
         x_ssm_grid = x_ssm_in.view(batch_size, h, w, dim).permute(0, 3, 1, 2).contiguous()

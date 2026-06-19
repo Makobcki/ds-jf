@@ -721,6 +721,7 @@ def _fused_adaln_zero_fwd_kernel(
     stride_o: int,
     C: int,
     eps: float,
+    HAS_GATE: tl.constexpr,  # type: ignore
     BLOCK_SIZE: tl.constexpr,  # type: ignore
     # type: ignore
 ) -> None:
@@ -743,6 +744,7 @@ def _fused_adaln_zero_fwd_kernel(
         stride_o: Row stride for out.
         C: Feature dimension size (number of columns).
         eps: Epsilon value for numerical stability in variance calculation.
+        HAS_GATE: Whether to apply gating.
         BLOCK_SIZE: Size of the block (must be >= C, power of 2).
     """
     row_idx = tl.program_id(0)
@@ -761,7 +763,8 @@ def _fused_adaln_zero_fwd_kernel(
     x = tl.load(x_row_ptr + col_offsets, mask=mask, other=0.0).to(tl.float32)
     scale = tl.load(s_row_ptr + col_offsets, mask=mask, other=0.0).to(tl.float32)
     shift = tl.load(sh_row_ptr + col_offsets, mask=mask, other=0.0).to(tl.float32)
-    gate = tl.load(g_row_ptr + col_offsets, mask=mask, other=0.0).to(tl.float32)
+    if HAS_GATE:
+        gate = tl.load(g_row_ptr + col_offsets, mask=mask, other=0.0).to(tl.float32)
 
     # Compute Mean
     mean = tl.sum(x, axis=0) / C
@@ -780,7 +783,7 @@ def _fused_adaln_zero_fwd_kernel(
     x_mod = x_norm * (1.0 + scale) + shift
 
     # Gate
-    out = x_mod * gate
+    out = x_mod * gate if HAS_GATE else x_mod
 
     # Store results
     tl.store(o_row_ptr + col_offsets, out, mask=mask)
@@ -811,6 +814,7 @@ def _fused_adaln_zero_bwd_kernel(
     stride_dsh: int,
     stride_dg: int,
     C: int,
+    HAS_GATE: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,  # type: ignore
     # type: ignore
 ) -> None:
@@ -841,6 +845,7 @@ def _fused_adaln_zero_bwd_kernel(
         stride_dsh: Row stride for dshift.
         stride_dg: Row stride for dgate.
         C: Feature dimension size (number of columns).
+        HAS_GATE: Whether to apply gating.
         BLOCK_SIZE: Size of the block (must be >= C, power of 2).
     """
     row_idx = tl.program_id(0)
@@ -864,7 +869,8 @@ def _fused_adaln_zero_bwd_kernel(
     dout = tl.load(dout_row_ptr + col_offsets, mask=mask, other=0.0).to(tl.float32)
     x = tl.load(x_row_ptr + col_offsets, mask=mask, other=0.0).to(tl.float32)
     scale = tl.load(s_row_ptr + col_offsets, mask=mask, other=0.0).to(tl.float32)
-    gate = tl.load(g_row_ptr + col_offsets, mask=mask, other=0.0).to(tl.float32)
+    if HAS_GATE:
+        gate = tl.load(g_row_ptr + col_offsets, mask=mask, other=0.0).to(tl.float32)
 
     mean = tl.load(mean_ptr + row_idx)
     rstd = tl.load(rstd_ptr + row_idx)
@@ -878,10 +884,11 @@ def _fused_adaln_zero_bwd_kernel(
     x_mod_full = x_mod + shift
 
     # Gradients w.r.t Gate
-    dgate = x_mod_full * dout
-
-    # Gradient of modulated x (before gate)
-    dmod = dout * gate
+    if HAS_GATE:
+        dgate = x_mod_full * dout
+        dmod = dout * gate
+    else:
+        dmod = dout
 
     # Gradients w.r.t Shift and Scale
     dshift = dmod
@@ -900,7 +907,8 @@ def _fused_adaln_zero_bwd_kernel(
     tl.store(dx_row_ptr + col_offsets, dx, mask=mask)
     tl.store(dscale_row_ptr + col_offsets, dscale, mask=mask)
     tl.store(dshift_row_ptr + col_offsets, dshift, mask=mask)
-    tl.store(dgate_row_ptr + col_offsets, dgate, mask=mask)
+    if HAS_GATE:
+        tl.store(dgate_row_ptr + col_offsets, dgate, mask=mask)
 
 
 @triton.jit
@@ -931,6 +939,7 @@ def _fused_adaln_zero_gemm_fwd_kernel(
     C: int,
     eps: float,
     HAS_BIAS: tl.constexpr,  # type: ignore
+    HAS_GATE: tl.constexpr,  # type: ignore
     # type: ignore
     BLOCK_M: tl.constexpr,  # type: ignore
     # type: ignore
@@ -991,11 +1000,12 @@ def _fused_adaln_zero_gemm_fwd_kernel(
         x = tl.load(x_ptrs, mask=mask_mk, other=0.0).to(tl.float32)
         scale = tl.load(s_ptrs, mask=mask_mk, other=0.0).to(tl.float32)
         shift = tl.load(sh_ptrs, mask=mask_mk, other=0.0).to(tl.float32)
-        gate = tl.load(g_ptrs, mask=mask_mk, other=0.0).to(tl.float32)
+        if HAS_GATE:
+            gate = tl.load(g_ptrs, mask=mask_mk, other=0.0).to(tl.float32)
 
         x_norm = (x - mean[:, None]) * rstd[:, None]
         x_mod = x_norm * (1.0 + scale) + shift
-        x_out = x_mod * gate  # (BLOCK_M, BLOCK_K)
+        x_out = x_mod * gate if HAS_GATE else x_mod
 
         w_ptrs = w_ptr + offs_n[:, None] * stride_wn + offs_k[None, :] * stride_wc
         w = tl.load(w_ptrs, mask=mask_nk, other=0.0)  # (BLOCK_N, BLOCK_K)
@@ -1024,7 +1034,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
         x: torch.Tensor,
         scale: torch.Tensor,
         shift: torch.Tensor,
-        gate: torch.Tensor,
+        gate: torch.Tensor | None,
         weight: torch.Tensor | None = None,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
@@ -1046,13 +1056,15 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
         x_flat = x.view(-1, orig_shape[-1])
         scale_flat = scale.view(-1, orig_shape[-1])
         shift_flat = shift.view(-1, orig_shape[-1])
-        gate_flat = gate.view(-1, orig_shape[-1])
+        gate_flat = gate.view(-1, orig_shape[-1]) if gate is not None else x_flat
 
         M, C = x_flat.shape
         eps = 1e-5
 
         # Check if we should attempt Triton
-        use_triton = HAS_TRITON and x.is_cuda and scale.is_cuda and shift.is_cuda and gate.is_cuda
+        use_triton = HAS_TRITON and x.is_cuda and scale.is_cuda and shift.is_cuda
+        if gate is not None:
+            use_triton = use_triton and gate.is_cuda
 
         if use_triton:
             try:
@@ -1102,6 +1114,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                         C,
                         eps,
                         HAS_BIAS=(bias is not None),
+                        HAS_GATE=(gate is not None),
                         BLOCK_M=64,
                         BLOCK_N=64,
                         BLOCK_K=32,
@@ -1130,6 +1143,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                         out_flat.stride(0),
                         C,
                         eps,
+                        HAS_GATE=(gate is not None),
                         BLOCK_SIZE=BLOCK_SIZE,
                     )
                     out_shape = orig_shape
@@ -1197,12 +1211,14 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                 x_flat_tmp = x.reshape(-1, x.shape[-1])
                 scale_flat_tmp = scale.reshape(-1, x.shape[-1])
                 shift_flat_tmp = shift.reshape(-1, x.shape[-1])
-                gate_flat_tmp = gate.reshape(-1, x.shape[-1])
 
                 x_norm_flat = (x_flat_tmp - mean.view(-1, 1)) * rstd.view(-1, 1)
-                x_mod_gate_flat = (
-                    x_norm_flat * (1.0 + scale_flat_tmp) + shift_flat_tmp
-                ) * gate_flat_tmp
+                x_mod_flat = x_norm_flat * (1.0 + scale_flat_tmp) + shift_flat_tmp
+                if gate is not None:
+                    gate_flat_tmp = gate.reshape(-1, x.shape[-1])
+                    x_mod_gate_flat = x_mod_flat * gate_flat_tmp
+                else:
+                    x_mod_gate_flat = x_mod_flat
                 x_mod_gate_flat = x_mod_gate_flat.to(grad_output_flat.dtype)
 
                 grad_weight = torch.matmul(grad_output_flat.t(), x_mod_gate_flat)
@@ -1218,7 +1234,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
             x_flat = x.view(M, C)
             scale_flat = scale.view(M, C)
             shift_flat = shift.view(M, C)
-            gate_flat = gate.view(M, C)
+            gate_flat = gate.view(M, C) if gate is not None else x_flat
 
             dx_flat = torch.empty_like(x_flat)
             dscale_flat = torch.empty_like(scale_flat)
@@ -1252,6 +1268,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                 dshift_flat.stride(0),
                 dgate_flat.stride(0),
                 C,
+                HAS_GATE=(gate is not None),
                 BLOCK_SIZE=BLOCK_SIZE,
             )
 
@@ -1259,7 +1276,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                 dx_flat.view(*orig_shape),
                 dscale_flat.view(*orig_shape),
                 dshift_flat.view(*orig_shape),
-                dgate_flat.view(*orig_shape),
+                dgate_flat.view(*orig_shape) if gate is not None else None,
                 grad_weight,
                 grad_bias,
             )
@@ -1270,7 +1287,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                 x_ = x.detach().requires_grad_(True)
                 scale_ = scale.detach().requires_grad_(True)
                 shift_ = shift.detach().requires_grad_(True)
-                gate_ = gate.detach().requires_grad_(True)
+                gate_ = gate.detach().requires_grad_(True) if gate is not None else None
                 weight_ = weight.detach().requires_grad_(True) if weight is not None else None
                 bias_ = bias.detach().requires_grad_(True) if bias is not None else None
 
@@ -1279,7 +1296,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                     x_.std(dim=-1, keepdim=True, unbiased=False) + eps
                 )
                 modulated = normalized * (1 + scale_) + shift_
-                out = modulated * gate_
+                out = modulated * gate_ if gate_ is not None else modulated
 
                 if weight_ is not None:
                     out = torch.nn.functional.linear(out, weight_, bias_)
@@ -1289,7 +1306,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                 x_.grad,
                 scale_.grad,
                 shift_.grad,
-                gate_.grad,
+                gate_.grad if gate_ is not None else None,
                 weight_.grad if weight_ is not None else None,
                 bias_.grad if bias_ is not None else None,
             )
@@ -1300,7 +1317,7 @@ def fused_adaln_zero_mamba_first_layer(
     x: torch.Tensor,
     scale: torch.Tensor,
     shift: torch.Tensor,
-    gate: torch.Tensor,
+    gate: torch.Tensor | None = None,
     weight: torch.Tensor | None = None,
     bias: torch.Tensor | None = None,
 ) -> torch.Tensor:
