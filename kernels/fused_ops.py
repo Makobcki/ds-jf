@@ -484,9 +484,9 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                     weights.stride(0),  # stride_bk, stride_bn
                     out.stride(0),
                     out.stride(1),
-                    BLOCK_SIZE_M=64,
-                    BLOCK_SIZE_N=64,
-                    BLOCK_SIZE_K=32,
+                    BLOCK_SIZE_M=128,
+                    BLOCK_SIZE_N=128,
+                    BLOCK_SIZE_K=64,
                     GROUP_SIZE=group_size,
                     DTYPE=DTYPE,
                     ACTIVATION=activation,
@@ -618,9 +618,9 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                     weights.stride(0),  # stride_bk, stride_bn
                     grad_activations.stride(0),
                     grad_activations.stride(1),
-                    BLOCK_SIZE_M=64,
-                    BLOCK_SIZE_N=64,
-                    BLOCK_SIZE_K=32,
+                    BLOCK_SIZE_M=128,
+                    BLOCK_SIZE_N=128,
+                    BLOCK_SIZE_K=64,
                     GROUP_SIZE=group_size,
                     DTYPE=DTYPE,
                 )
@@ -642,9 +642,9 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                     activations_flat.stride(1),
                     weights.stride(0),
                     weights.stride(1),  # stride_wn, stride_wk
-                    BLOCK_SIZE_M=64,
-                    BLOCK_SIZE_N=64,
-                    BLOCK_SIZE_K=32,
+                    BLOCK_SIZE_M=128,
+                    BLOCK_SIZE_N=128,
+                    BLOCK_SIZE_K=64,
                     GROUP_SIZE=group_size,
                     DTYPE=DTYPE,
                 )
