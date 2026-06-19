@@ -94,6 +94,7 @@ def _load_checkpoint(
     model: torch.nn.Module,
     optimizer: torch.optim.Optimizer,
     scheduler: Any = None,
+    steps_per_epoch: int | None = None,
 ) -> dict:
     """Loads a training checkpoint.
 
@@ -102,22 +103,49 @@ def _load_checkpoint(
         model: The model or pipeline to load weights into.
         optimizer: Optimizer to restore state into.
         scheduler: Optional LR scheduler to restore.
+        steps_per_epoch: Number of steps per epoch to fast-forward legacy checkpoints.
 
     Returns:
         Dictionary with 'epoch', 'global_step', 'best_loss', and optionally 'ema_state'.
     """
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
-    model.load_state_dict(ckpt["model_state_dict"])
-    optimizer.load_state_dict(ckpt["optimizer_state_dict"])
-    if scheduler is not None and "scheduler_state_dict" in ckpt:
-        scheduler.load_state_dict(ckpt["scheduler_state_dict"])
 
-    return {
-        "epoch": ckpt.get("epoch", 0),
-        "global_step": ckpt.get("global_step", 0),
-        "best_loss": ckpt.get("best_loss", float("inf")),
-        "ema_state": ckpt.get("ema_state"),
-    }
+    if "model_state_dict" in ckpt:
+        model.load_state_dict(ckpt["model_state_dict"])
+        if "optimizer_state_dict" in ckpt:
+            optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+        if scheduler is not None and "scheduler_state_dict" in ckpt:
+            scheduler.load_state_dict(ckpt["scheduler_state_dict"])
+
+        return {
+            "epoch": ckpt.get("epoch", 0),
+            "global_step": ckpt.get("global_step", 0),
+            "best_loss": ckpt.get("best_loss", float("inf")),
+            "ema_state": ckpt.get("ema_state"),
+        }
+    else:
+        # Legacy checkpoint containing only model weights
+        model.load_state_dict(ckpt)
+        import re
+
+        match = re.search(r"epoch_(\d+)", path)
+        epoch = int(match.group(1)) if match else 0
+        global_step = epoch * steps_per_epoch if steps_per_epoch is not None else 0
+
+        if scheduler is not None and global_step > 0:
+            import warnings
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                scheduler.last_epoch = global_step - 1
+                scheduler.step()
+
+        return {
+            "epoch": epoch,
+            "global_step": global_step,
+            "best_loss": float("inf"),
+            "ema_state": None,
+        }
 
 
 def main() -> None:
@@ -228,7 +256,10 @@ def main() -> None:
         best_loss = float("inf")
         if args.resume and os.path.exists(args.resume):
             logger.info("Resuming from checkpoint: %s", args.resume)
-            ckpt_info = _load_checkpoint(args.resume, pipeline, optimizer, scheduler)
+            steps_per_epoch = max(1, len(dataloader)) // max(1, grad_accum)
+            ckpt_info = _load_checkpoint(
+                args.resume, pipeline, optimizer, scheduler, steps_per_epoch=steps_per_epoch
+            )
             start_epoch = ckpt_info["epoch"]
             best_loss = ckpt_info["best_loss"]
             if ckpt_info.get("ema_state"):
@@ -254,7 +285,7 @@ def main() -> None:
 
         logger.info("Starting Pipeline training loop for %d epochs...", num_epochs)
         for epoch in range(start_epoch, num_epochs):
-            avg_loss = trainer.train_epoch()
+            avg_loss = trainer.train_epoch(epoch)
             ema.update()
             logger.info("Epoch %d/%d - Average Loss: %.4f", epoch + 1, num_epochs, avg_loss)
 
@@ -343,6 +374,8 @@ def main() -> None:
         dist_cfg = train_cfg["training"]["distillation"]
         rt_cfg = train_cfg["training"]["reward_tuning"]
 
+        from training.losses.perceptual import VGGPerceptualLoss
+
         trainer = DistillationTrainer(
             student_model=model,
             teacher_model=teacher_model,
@@ -350,9 +383,11 @@ def main() -> None:
             dataloader=dataloader,
             optimizer_g=optimizer,
             optimizer_d=optimizer_d,
-            perceptual_loss_fn=torch.nn.MSELoss(),
+            perceptual_loss_fn=VGGPerceptualLoss(decoder=None),
             adversarial_loss_fn=PatchDiscriminatorLoss(),
-            reward_loss_fn=RewardLoss() if rt_enabled else None,
+            reward_loss_fn=RewardLoss(theta_margin=float(rt_cfg.get("theta_margin", 2.0)))
+            if rt_enabled
+            else None,
             solver=solver,
             grad_clip=grad_clip,
             device=device,
@@ -361,13 +396,14 @@ def main() -> None:
             mse_weight=float(dist_cfg.get("mse_weight", 1.0)),
             reward_weight=float(rt_cfg.get("reward_weight", 0.05)),
             lr_scheduler=scheduler,
+            teacher_steps=dist_cfg.get("teacher_steps", 50),
             profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
             total_steps=num_training_steps // max(1, grad_accum),
         )
 
         logger.info("Starting Distillation training loop for %d epochs...", num_epochs)
         for epoch in range(num_epochs):
-            avg_metrics = trainer.train_epoch()
+            avg_metrics = trainer.train_epoch(epoch)
 
             logger.info(
                 "Epoch %d/%d - Gen Loss: %.4f - Disc Loss: %.4f",
@@ -406,23 +442,6 @@ def main() -> None:
         num_params = sum(p.numel() for p in model.parameters())
         logger.info("Legacy Model initialized. Total parameters: %.2f M", num_params / 1e6)
 
-        # Resume if path specified and exists
-        start_epoch = 0
-        if args.resume and os.path.exists(args.resume):
-            logger.info("Resuming from checkpoint: %s", args.resume)
-            ckpt_state = torch.load(args.resume, map_location="cpu")
-            if "model_state_dict" in ckpt_state:
-                model.load_state_dict(ckpt_state["model_state_dict"])
-                start_epoch = ckpt_state.get("epoch", 0)
-            else:
-                model.load_state_dict(ckpt_state)
-                import re
-
-                match = re.search(r"epoch_(\d+)", args.resume)
-                if match:
-                    start_epoch = int(match.group(1))
-            logger.info("Resumed training at epoch %d", start_epoch)
-
         optimizer = bnb.optim.AdamW8bit(  # type: ignore
             model.parameters(), lr=float(train_cfg["training"]["learning_rate"])
         )
@@ -432,6 +451,23 @@ def main() -> None:
         num_training_steps = num_epochs * max(1, len(dataloader))
         num_warmup_steps = max(1, num_training_steps // 10)
         scheduler = get_lr_scheduler(optimizer, num_warmup_steps, num_training_steps)
+
+        # Resume if path specified and exists
+        start_epoch = 0
+        best_loss = float("inf")
+        if args.resume and os.path.exists(args.resume):
+            logger.info("Resuming from checkpoint: %s", args.resume)
+            steps_per_epoch = max(1, len(dataloader)) // max(1, grad_accum)
+            ckpt_info = _load_checkpoint(
+                args.resume, model, optimizer, scheduler, steps_per_epoch=steps_per_epoch
+            )
+            start_epoch = ckpt_info["epoch"]
+            best_loss = ckpt_info.get("best_loss", float("inf"))
+            logger.info(
+                "Resumed training at epoch %d, global_step %d",
+                start_epoch,
+                ckpt_info["global_step"],
+            )
 
         cfm = ContinuousFlowMatching(sigma_min=train_cfg["training"]["flow_matching"]["sigma_min"])
 
@@ -448,13 +484,27 @@ def main() -> None:
             total_steps=num_training_steps // max(1, grad_accum),
         )
 
+        if args.resume and os.path.exists(args.resume):
+            trainer.global_step = ckpt_info.get("global_step", 0)
+
         logger.info("Starting Base Flow Matching training loop for %d epochs...", num_epochs)
         for epoch in range(start_epoch, num_epochs):
-            avg_loss = trainer.train_epoch()
+            avg_loss = trainer.train_epoch(epoch)
             logger.info("Epoch %d/%d - Average Loss: %.4f", epoch + 1, num_epochs, avg_loss)
 
+            if avg_loss < best_loss:
+                best_loss = avg_loss
+
             checkpoint_path = os.path.join(checkpoint_dir, f"model_epoch_{epoch + 1}.pt")
-            torch.save(model.state_dict(), checkpoint_path)
+            _save_checkpoint(
+                checkpoint_path,
+                model,
+                optimizer,
+                scheduler,
+                epoch + 1,
+                trainer.global_step,
+                best_loss,
+            )
             logger.info("Saved checkpoint to %s", checkpoint_path)
 
     logger.info("Training finished successfully.")
