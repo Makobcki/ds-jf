@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from evaluation.human_eval.elo import EloRatingEngine
+from evaluation.human_eval.llm_judge import LLMJudge
 
 # Setup logger
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -53,6 +54,10 @@ DEFAULT_PROMPTS = [
 class VoteRequest(BaseModel):
     match_id: str
     choice: str  # "left", "right", "tie"
+
+
+class AutoJudgeRequest(BaseModel):
+    provider: str = "openai"
 
 
 def init_db() -> None:
@@ -306,6 +311,100 @@ async def register_vote(vote: VoteRequest) -> JSONResponse:
             "model_b": model_b,
             "new_rating_a": new_rating_a,
             "new_rating_b": new_rating_b,
+        }
+    )
+
+
+@app.post("/api/auto_judge")
+async def auto_judge(req: AutoJudgeRequest) -> JSONResponse:
+    image_dir = get_image_dir()
+    image_data = discover_models_and_images(image_dir)
+    if not image_data:
+        raise HTTPException(status_code=400, detail="No evaluation images discovered.")
+
+    import random
+
+    valid_indices = [idx for idx in image_data if len(image_data[idx]) >= 2]
+    if not valid_indices:
+        raise HTTPException(status_code=400, detail="Not enough models to compare.")
+
+    idx = random.choice(valid_indices)
+    prompt = DEFAULT_PROMPTS[idx] if idx < len(DEFAULT_PROMPTS) else f"Prompt {idx}"
+    models_available = list(image_data[idx].keys())
+    model_a, model_b = random.sample(models_available, 2)
+    path_a = image_data[idx][model_a]
+    path_b = image_data[idx][model_b]
+
+    try:
+        judge = LLMJudge(provider=req.provider)
+        choice = judge.evaluate(prompt, path_a, path_b)
+    except Exception as e:
+        logger.error(f"LLM Judge error: {e}")
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+    if choice == "left":
+        outcome = "A_wins"
+    elif choice == "right":
+        outcome = "B_wins"
+    else:
+        outcome = "tie"
+
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("SELECT elo_rating FROM models WHERE model_name = ?", (model_a,))
+    rating_a = cursor.fetchone()[0]
+    cursor.execute("SELECT elo_rating FROM models WHERE model_name = ?", (model_b,))
+    rating_b = cursor.fetchone()[0]
+
+    elo_engine = EloRatingEngine()
+    elo_engine.ratings[model_a] = rating_a
+    elo_engine.ratings[model_b] = rating_b
+    new_rating_a, new_rating_b = elo_engine.update_ratings(model_a, model_b, outcome)
+
+    def update_model_stats(
+        name: str, elo: float, is_win: bool, is_loss: bool, is_tie: bool
+    ) -> None:
+        cursor.execute(
+            """
+            UPDATE models 
+            SET elo_rating = ?,
+                matches_count = matches_count + 1,
+                wins = wins + ?,
+                losses = losses + ?,
+                ties = ties + ?
+            WHERE model_name = ?
+        """,
+            (elo, int(is_win), int(is_loss), int(is_tie), name),
+        )
+
+    if outcome == "A_wins":
+        update_model_stats(model_a, new_rating_a, True, False, False)
+        update_model_stats(model_b, new_rating_b, False, True, False)
+    elif outcome == "B_wins":
+        update_model_stats(model_a, new_rating_a, False, True, False)
+        update_model_stats(model_b, new_rating_b, True, False, False)
+    else:
+        update_model_stats(model_a, new_rating_a, False, False, True)
+        update_model_stats(model_b, new_rating_b, False, False, True)
+
+    cursor.execute(
+        """
+        INSERT INTO matches (prompt, model_a, model_b, outcome, old_elo_a, old_elo_b, new_elo_a, new_elo_b)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """,
+        (prompt, model_a, model_b, outcome, rating_a, rating_b, new_rating_a, new_rating_b),
+    )
+
+    conn.commit()
+    conn.close()
+
+    return JSONResponse(
+        {
+            "success": True,
+            "model_a": model_a,
+            "model_b": model_b,
+            "outcome": outcome,
+            "choice": choice,
         }
     )
 
@@ -597,6 +696,7 @@ async def serve_index(request: Request) -> HTMLResponse:
             align-items: center;
             gap: 1rem;
             margin-top: 1rem;
+            flex-wrap: wrap;
         }
 
         .btn {
@@ -660,6 +760,20 @@ async def serve_index(request: Request) -> HTMLResponse:
             padding: 0.1rem 0.3rem;
             border-radius: 4px;
             margin-left: 0.3rem;
+        }
+        
+        .btn-auto {
+            border-color: rgba(16, 185, 129, 0.3);
+            background: rgba(16, 185, 129, 0.05);
+            margin-top: 0.5rem;
+            width: 100%;
+            justify-content: center;
+        }
+        
+        .btn-auto:hover {
+            background: rgba(16, 185, 129, 0.2);
+            border-color: var(--accent-green);
+            box-shadow: 0 0 15px rgba(16, 185, 129, 0.3);
         }
 
         .sidebar {
@@ -923,6 +1037,9 @@ async def serve_index(request: Request) -> HTMLResponse:
                     <button class="btn btn-right" onclick="submitVote('right')">
                         Голосовать за Б <span class="shortcut-badge">D</span>
                     </button>
+                    <button class="btn btn-auto" onclick="autoJudge()" id="btn-auto-judge">
+                        🤖 Auto-Judge (LLM)
+                    </button>
                 </div>
             </div>
         </div>
@@ -1110,6 +1227,37 @@ async def serve_index(request: Request) -> HTMLResponse:
                 }
             } catch (err) {
                 console.error("Failed to submit vote", err);
+            }
+        }
+
+        async function autoJudge() {
+            const btn = document.getElementById('btn-auto-judge');
+            const originalText = btn.innerHTML;
+            btn.innerHTML = '🤖 Оценка...';
+            btn.disabled = true;
+            
+            try {
+                const res = await fetch('/api/auto_judge', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ provider: "openai" })
+                });
+
+                if (res.ok) {
+                    fetchStats();
+                    fetchLeaderboard();
+                    fetchHistory();
+                    loadNextComparison();
+                } else {
+                    const data = await res.json();
+                    alert("Ошибка авто-оценки: " + (data.detail || res.statusText));
+                }
+            } catch (err) {
+                console.error("Failed to auto judge", err);
+                alert("Не удалось вызвать LLM Judge. Проверьте API ключ в консоли сервера.");
+            } finally {
+                btn.innerHTML = originalText;
+                btn.disabled = false;
             }
         }
 

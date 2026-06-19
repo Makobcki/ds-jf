@@ -194,6 +194,16 @@ def test_img2img_different_prompts_different_output() -> None:
     pipeline = _make_small_pipeline()
     pipeline.eval()
 
+    # Break zero-initialization in CrossAttention so that prompts have an effect
+    for m in pipeline.backbone.modules():
+        if m.__class__.__name__ == "CrossAttention":
+            if hasattr(m, "out_proj"):
+                torch.nn.init.normal_(m.out_proj.weight, std=0.01)
+            if hasattr(m, "to_k"):
+                torch.nn.init.normal_(m.to_k.weight, std=0.01)
+            if hasattr(m, "to_v"):
+                torch.nn.init.normal_(m.to_v.weight, std=0.01)
+
     source = torch.randn(1, 3, 32, 32)
 
     # Two different target prompts
