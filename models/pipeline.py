@@ -358,12 +358,22 @@ class DSJFPipeline(nn.Module):
         else:
             raise ValueError(f"Unknown solver type: {solver_type}. Use 'heun' or 'euler'.")
 
-        kv_caches = self._create_kv_caches() if not self.compile_backbone else None
+        # Do not use KV caches for Flow Matching generation as sequence is fully evaluated at each step
+        # and accumulating it across ODE steps breaks sequence lengths.
 
         if cfg_scale > 1.0:
             # CFG/Autoguidance: create unconditional baseline using degraded conditioning
-            # (text dropout) instead of zero embeddings
-            uncond_embeddings = torch.nn.functional.dropout(text_embeddings, p=0.5, training=True)
+            # Drop out 50% of text tokens without scaling to maintain embedding norm distribution
+            drop_mask = (
+                torch.rand(
+                    text_embeddings.shape[:2] + (1,),
+                    device=device,
+                    dtype=dtype,
+                    generator=generator,
+                )
+                > 0.5
+            ).to(dtype)
+            uncond_embeddings = text_embeddings * drop_mask
 
             def cfg_backbone(
                 z: torch.Tensor, t: torch.Tensor, cond: torch.Tensor, **kwargs: Any
@@ -377,9 +387,9 @@ class DSJFPipeline(nn.Module):
                 v_cond, v_uncond = v_double.chunk(2, dim=0)
                 return v_uncond + cfg_scale * (v_cond - v_uncond)
 
-            z_final = solver.solve(cfg_backbone, z0, cond=text_embeddings, kv_caches=kv_caches)
+            z_final = solver.solve(cfg_backbone, z0, cond=text_embeddings)
         else:
-            z_final = solver.solve(self.backbone, z0, cond=text_embeddings, kv_caches=kv_caches)
+            z_final = solver.solve(self.backbone, z0, cond=text_embeddings)
 
         # Decode latents to pixel space
         images = self.decode(z_final)
@@ -545,12 +555,8 @@ class DSJFPipeline(nn.Module):
         else:
             raise ValueError(f"Unknown solver type: {solver_type}. Use 'heun' or 'euler'.")
 
-        kv_caches = self._create_kv_caches() if not self.compile_backbone else None
-
         # Forward ODE inversion: z₀ → z_T (reverse=True integrates t=0→1 backward)
-        z_T = solver.solve(
-            self.backbone, z0, cond=text_embeddings, reverse=True, kv_caches=kv_caches
-        )
+        z_T = solver.solve(self.backbone, z0, cond=text_embeddings, reverse=True)
 
         return {
             "z_T": z_T,
@@ -623,10 +629,7 @@ class DSJFPipeline(nn.Module):
                 f"Unknown generation solver: {generation_solver}. Use 'heun' or 'euler'."
             )
 
-        kv_caches = self._create_kv_caches() if not self.compile_backbone else None
-        z_final = gen_solver.solve(
-            self.backbone, z_T, cond=target_text_embeddings, kv_caches=kv_caches
-        )
+        z_final = gen_solver.solve(self.backbone, z_T, cond=target_text_embeddings)
 
         # Decode to pixel space
         edited_images = self.decode(z_final)

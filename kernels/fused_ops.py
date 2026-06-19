@@ -1161,7 +1161,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                 x.std(dim=-1, keepdim=True, unbiased=False) + eps
             )
             modulated = normalized * (1 + scale) + shift
-            out = modulated * gate
+            out = modulated * gate if gate is not None else modulated
             if weight is not None:
                 out = torch.nn.functional.linear(out, weight, bias)
             ctx.save_for_backward(x, scale, shift, gate, weight, bias)
