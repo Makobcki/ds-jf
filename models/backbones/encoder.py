@@ -69,7 +69,6 @@ class UnifiedDualHeadEncoder(nn.Module):
         self.sem_attn = nn.MultiheadAttention(embed_dim=base_dim * 4, num_heads=8, batch_first=True)
         self.semantic_proj = nn.Linear(base_dim * 4, semantic_dim)
 
-        self.stream_s = None
         self.stream_sem = None
 
     def _quantize_rvq(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -128,17 +127,20 @@ class UnifiedDualHeadEncoder(nn.Module):
         b, c, h, w = shared_feats.shape
 
         if img.device.type == "cuda":
-            if self.stream_s is None:
-                self.stream_s = torch.cuda.Stream(device=img.device)
             if self.stream_sem is None:
                 self.stream_sem = torch.cuda.Stream(device=img.device)
 
-            with torch.cuda.stream(self.stream_s):
-                # 1. Spatial Head & RVQ
-                spatial_unquantized = self.spatial_head(shared_feats)  # (B, C_s, H_t, W_t)
-                spatial_quantized, quant_loss = self._quantize_rvq(spatial_unquantized)
+            # Ensure Semantic stream waits for trunk features to be ready in the default stream
+            self.stream_sem.wait_stream(torch.cuda.current_stream())
+
+            # 1. Spatial Head & RVQ (Executes in default Stream 0)
+            spatial_unquantized = self.spatial_head(shared_feats)  # (B, C_s, H_t, W_t)
+            spatial_quantized, quant_loss = self._quantize_rvq(spatial_unquantized)
 
             with torch.cuda.stream(self.stream_sem):
+                # Ensure shared_feats is not freed by the default stream before Semantic Head uses it
+                shared_feats.record_stream(self.stream_sem)
+
                 # 2. Semantic Head (Attention Pooling)
                 # Detach shared features to apply Stop-Gradient. This prevents the semantic head
                 # from modifying the trunk weights, resolving gradient conflicts with the spatial head.
@@ -151,8 +153,11 @@ class UnifiedDualHeadEncoder(nn.Module):
                 attn_out, _ = self.sem_attn(query, flat_shared, flat_shared)  # (B, 1, C_trunk)
                 semantic_features = self.semantic_proj(attn_out.squeeze(1))  # (B, C_sem)
 
-            torch.cuda.current_stream().wait_stream(self.stream_s)
+            # Synchronize default stream with the Semantic stream
             torch.cuda.current_stream().wait_stream(self.stream_sem)
+
+            # Prevent PyTorch's caching allocator from freeing semantic_features prematurely
+            semantic_features.record_stream(torch.cuda.current_stream())
         else:
             # CPU fallback (sequential execution)
             # 1. Spatial Head & RVQ
