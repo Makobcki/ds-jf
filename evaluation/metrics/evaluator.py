@@ -223,6 +223,8 @@ class MultiDimensionalEvaluator:
                 avg_hps_v2 = float(hps_v2_scores.mean().item())
 
                 # Token-level alignment (DPG-Bench)
+                # Note: This is an approximation of DPG-Bench using average token-level cosine similarity
+                # between CLIP image embeddings and text token embeddings, rather than full VQA models.
                 text_outputs = self.clip_model.text_model(
                     input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"]
                 )
