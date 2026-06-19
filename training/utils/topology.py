@@ -1,7 +1,9 @@
+import typing
+
 import torch.distributed as dist
 
-_CP_GROUP = None
-_DP_GROUP = None
+_CP_GROUP: dist.ProcessGroup | None = None
+_DP_GROUP: dist.ProcessGroup | None = None
 
 
 def init_topology_aware_groups(cp_size: int = 1) -> None:
@@ -26,13 +28,13 @@ def init_topology_aware_groups(cp_size: int = 1) -> None:
     # Assuming local ranks [0, 1, 2, 3] on a node are connected via NVLink
     for i in range(dp_size):
         ranks = list(range(i * cp_size, (i + 1) * cp_size))
-        group = dist.new_group(ranks)
+        group = typing.cast(dist.ProcessGroup | None, dist.new_group(ranks))
         if rank in ranks:
             _CP_GROUP = group
 
     for i in range(cp_size):
         ranks = list(range(i, world_size, cp_size))
-        group = dist.new_group(ranks)
+        group = typing.cast(dist.ProcessGroup | None, dist.new_group(ranks))
         if rank in ranks:
             _DP_GROUP = group
 

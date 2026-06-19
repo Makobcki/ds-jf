@@ -35,12 +35,12 @@ def main() -> None:
     torch.cuda.synchronize()
 
     # Profile
-    torch.cuda.cudart().cudaProfilerStart()
+    torch.cuda.cudart().cudaProfilerStart()  # pyright: ignore
     with torch.autograd.profiler.emit_nvtx():
         _ = fused_dequant_gemm(
             weights, activations, scales, group_size=group_size, activation="silu"
         )
-    torch.cuda.cudart().cudaProfilerStop()
+    torch.cuda.cudart().cudaProfilerStop()  # pyright: ignore
 
     print("fused_dequant_gemm profiling done.")
 
@@ -61,10 +61,10 @@ def main() -> None:
     torch.cuda.synchronize()
 
     # Profile
-    torch.cuda.cudart().cudaProfilerStart()
+    torch.cuda.cudart().cudaProfilerStart()  # pyright: ignore
     with torch.autograd.profiler.emit_nvtx():
         _ = fused_rope_attention(q, k, v, freqs_cos, freqs_sin)
-    torch.cuda.cudart().cudaProfilerStop()
+    torch.cuda.cudart().cudaProfilerStop()  # pyright: ignore
 
     print("fused_rope_attention profiling done.")
 

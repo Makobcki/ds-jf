@@ -52,7 +52,7 @@ def main() -> None:
     encoder.to(device)
     decoder.to(device)
 
-    optimizer = bnb.optim.AdamW8bit(
+    optimizer = bnb.optim.AdamW8bit(  # type: ignore
         list(encoder.parameters()) + list(decoder.parameters()), lr=1e-3
     )  # type: ignore
     mse_loss = nn.MSELoss()

@@ -212,7 +212,7 @@ def fused_dequant_gemm_kernel(
     c_mask = (offs_am[:, None] < M) & (offs_bn[None, :] < N)
 
     if ACTIVATION == "silu":
-        accumulator = accumulator * tl.sigmoid(accumulator.to(tl.float32))
+        accumulator = accumulator * tl.sigmoid(accumulator.to(tl.float32))  # pyright: ignore
     elif ACTIVATION == "relu":
         accumulator = tl.where(accumulator > 0, accumulator, 0.0)
 
@@ -846,7 +846,7 @@ def _fused_adaln_zero_bwd_kernel(
     stride_dsh: int,
     stride_dg: int,
     C: int,
-    HAS_GATE: tl.constexpr,
+    HAS_GATE: tl.constexpr,  # pyright: ignore
     BLOCK_SIZE: tl.constexpr,  # type: ignore
     # type: ignore
 ) -> None:

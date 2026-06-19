@@ -63,7 +63,7 @@ def main() -> None:
     print("Training autoencoder...")
     encoder = UnifiedDualHeadEncoder(spatial_dim=16).to(device)
     decoder = LatentDecoder(spatial_dim=16).to(device)
-    ae_optimizer = bnb.optim.AdamW8bit(
+    ae_optimizer = bnb.optim.AdamW8bit(  # pyright: ignore
         list(encoder.parameters()) + list(decoder.parameters()), lr=3e-4
     )  # type: ignore
     mse_loss = nn.MSELoss()
@@ -153,7 +153,7 @@ def main() -> None:
     backbone.use_checkpoint = False  # type: ignore
 
     model = DualSpaceJambaFlow(backbone=backbone, latent_channels=16).to(device)
-    optimizer = bnb.optim.AdamW8bit(model.parameters(), lr=5e-4)  # type: ignore
+    optimizer = bnb.optim.AdamW8bit(model.parameters(), lr=5e-4)  # type: ignore  # pyright: ignore
     sigma_min = 1e-4
 
     # We overfit on the first image (index 0)

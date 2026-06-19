@@ -54,6 +54,7 @@ class CPAllGather(torch.autograd.Function):
     def forward(ctx: typing.Any, x_local: torch.Tensor, group: typing.Any) -> torch.Tensor:
         ctx.group = group
         import torch.distributed as dist
+
         world_size = dist.get_world_size(group)
         tensor_list = [torch.empty_like(x_local) for _ in range(world_size)]
         dist.all_gather(tensor_list, x_local, group=group)
@@ -63,6 +64,7 @@ class CPAllGather(torch.autograd.Function):
     def backward(ctx: typing.Any, grad_output: torch.Tensor) -> tuple[torch.Tensor, None]:
         group = ctx.group
         import torch.distributed as dist
+
         rank = dist.get_rank(group)
         world_size = dist.get_world_size(group)
         chunk_size = grad_output.shape[1] // world_size
@@ -123,8 +125,8 @@ class AdaLNZero(nn.Module):
                 1,
                 1,
                 9 * self.dim,
-                device=self.cond_proj[-1].weight.device,
-                dtype=self.cond_proj[-1].weight.dtype,
+                device=self.cond_proj[-1].weight.device,  # type: ignore
+                dtype=self.cond_proj[-1].weight.dtype,  # type: ignore
             )
 
         scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = params.chunk(
@@ -641,7 +643,7 @@ class Jamba2DBackbone(nn.Module):
 
             # Compute exact global attention via Ring Attention
             local_context = self.ring_attn(x_local, group=cp_group)
-            
+
             # All-gather the results back to the full sequence (differentiable)
             global_context = CPAllGather.apply(local_context, cp_group)
         else:
