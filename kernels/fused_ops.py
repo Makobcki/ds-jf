@@ -152,7 +152,7 @@ def fused_dequant_gemm_kernel(
     GROUP_SIZE: tl.constexpr,  # type: ignore
     # type: ignore
     DTYPE: tl.constexpr,  # type: ignore
-    # type: ignore
+    ACTIVATION: tl.constexpr,  # type: ignore
 ) -> None:
     """Fused NVFP4 Dequantization + GEMM kernel executing in TMEM/SRAM.
 
@@ -210,6 +210,12 @@ def fused_dequant_gemm_kernel(
         accumulator += tl.dot(a_val.to(DTYPE), tl.trans(dequant_w_val.to(DTYPE)))
 
     c_mask = (offs_am[:, None] < M) & (offs_bn[None, :] < N)
+
+    if ACTIVATION == "silu":
+        accumulator = accumulator * tl.sigmoid(accumulator.to(tl.float32))
+    elif ACTIVATION == "relu":
+        accumulator = tl.where(accumulator > 0, accumulator, 0.0)
+
     c_tile_ptr = y_ptr + offs_am[:, None] * stride_cm + offs_bn[None, :] * stride_cn
     tl.store(c_tile_ptr, accumulator.to(DTYPE), mask=c_mask)
 
@@ -238,7 +244,7 @@ def fused_dequant_gemm_backward_x_kernel(
     GROUP_SIZE: tl.constexpr,  # type: ignore
     # type: ignore
     DTYPE: tl.constexpr,  # type: ignore
-    # type: ignore
+    ACTIVATION: tl.constexpr,  # type: ignore
 ) -> None:
     """Triton backward kernel to compute gradients for activations (dX = dY @ W_dequant).
 
@@ -320,7 +326,7 @@ def fused_dequant_gemm_backward_w_s_kernel(
     GROUP_SIZE: tl.constexpr,  # type: ignore
     # type: ignore
     DTYPE: tl.constexpr,  # type: ignore
-    # type: ignore
+    ACTIVATION: tl.constexpr,  # type: ignore
 ) -> None:
     """Triton backward kernel to compute gradients for weights and scales.
 
@@ -402,10 +408,12 @@ class FusedDequantGemmFunction(torch.autograd.Function):
         activations: torch.Tensor,
         scales: torch.Tensor,
         group_size: int = 128,
+        activation: str = "none",
     ) -> torch.Tensor:
         # Save only necessary input tensors (avoiding saving any large intermediate dequantized weight matrices)
         ctx.save_for_backward(weights, activations, scales)
         ctx.group_size = group_size
+        ctx.activation = activation
         ctx.orig_shape = activations.shape
 
         orig_shape = activations.shape
@@ -481,6 +489,7 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                     BLOCK_SIZE_K=32,
                     GROUP_SIZE=group_size,
                     DTYPE=DTYPE,
+                    ACTIVATION=activation,
                 )
             except Exception as e:
                 logger.warning(
@@ -501,6 +510,10 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                     activations_flat.dtype
                 )
             out = torch.matmul(activations_flat, dequantized_w.t())
+            if activation == "silu":
+                out = torch.nn.functional.silu(out)
+            elif activation == "relu":
+                out = torch.nn.functional.relu(out)
 
         # Logging latency and memory consumption
         if activations_flat.is_cuda and start_event is not None and end_event is not None:
@@ -521,7 +534,7 @@ class FusedDequantGemmFunction(torch.autograd.Function):
     @staticmethod
     def backward(
         ctx: Any, grad_output: torch.Tensor
-    ) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, None]:
+    ) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, None, None]:
         # Retrieve original inputs (which are lower precision or memory efficient)
         weights, activations, scales = ctx.saved_tensors
         orig_shape = ctx.orig_shape
@@ -544,6 +557,7 @@ class FusedDequantGemmFunction(torch.autograd.Function):
             and weights.is_cuda
             and activations_flat.is_cuda
             and scales.is_cuda
+            and getattr(ctx, "activation", "none") == "none"
         )
 
         start_event = None
@@ -654,6 +668,19 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                     activations_flat.dtype
                 )
 
+            activation = getattr(ctx, "activation", "none")
+            if activation != "none":
+                with torch.no_grad():
+                    gemm_out = torch.matmul(activations_flat, dequantized_w.t())
+                    if activation == "silu":
+                        sig = torch.sigmoid(gemm_out)
+                        grad_act = gemm_out * sig + sig * (1.0 - gemm_out * sig)
+                    elif activation == "relu":
+                        grad_act = (gemm_out > 0).to(gemm_out.dtype)
+                    else:
+                        grad_act = 1.0
+                grad_output_flat = grad_output_flat * grad_act
+
             grad_activations = torch.matmul(grad_output_flat, dequantized_w)
 
             grad_dequant = torch.matmul(grad_output_flat.t(), activations_flat)
@@ -685,11 +712,15 @@ class FusedDequantGemmFunction(torch.autograd.Function):
         if len(orig_shape) != 2:
             grad_activations = grad_activations.reshape(*orig_shape)
 
-        return grad_weights, grad_activations, grad_scales, None
+        return grad_weights, grad_activations, grad_scales, None, None
 
 
 def fused_dequant_gemm(
-    weights: torch.Tensor, activations: torch.Tensor, scales: torch.Tensor, group_size: int = 128
+    weights: torch.Tensor,
+    activations: torch.Tensor,
+    scales: torch.Tensor,
+    group_size: int = 128,
+    activation: str = "none",
 ) -> torch.Tensor:
     """Computes a fused NVFP4/quantized matrix multiplication.
 
@@ -698,11 +729,12 @@ def fused_dequant_gemm(
         activations: Float16/BFloat16 activation tensor.
         scales: Scale factors.
         group_size: Quantization block size.
+        activation: Optional fused activation function ('none', 'silu', 'relu').
 
     Returns:
         The resulting GEMM output in the dtype of the activations.
     """
-    return FusedDequantGemmFunction.apply(weights, activations, scales, group_size)
+    return FusedDequantGemmFunction.apply(weights, activations, scales, group_size, activation)
 
 
 @triton.jit

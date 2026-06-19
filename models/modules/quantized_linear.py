@@ -57,6 +57,7 @@ class QuantizedLinear(nn.Module):
         precision: str = "NVFP8",
         activation_precision: str = "MXFP8",
         group_size: int = 16,
+        activation: str = "none",
     ) -> None:
         """Initializes the QuantizedLinear layer.
 
@@ -70,12 +71,14 @@ class QuantizedLinear(nn.Module):
                 - ``"BF16"``: No quantization, use standard BF16 linear.
             activation_precision: Target precision for activations.
             group_size: Size of the group for NVFP4 scaling.
+            activation: Fused activation type ('none', 'silu', 'relu').
         """
         super().__init__()
         self.in_features = in_features
         self.out_features = out_features
         self.precision = precision
         self.activation_precision = activation_precision
+        self.activation = activation
 
         # Determine if we use the real FP8 path
         self.use_fp8 = precision in ("NVFP8", "FP8")
@@ -179,6 +182,10 @@ class QuantizedLinear(nn.Module):
             out_dtype=out_dtype,
             training=self.training,
         )
+        if self.activation == "silu":
+            out = F.silu(out)
+        elif self.activation == "relu":
+            out = F.relu(out)
         return out.to(x.dtype)  # Cast back to input dtype for residual compatibility
 
     def _legacy_forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -204,14 +211,23 @@ class QuantizedLinear(nn.Module):
 
             # Compute via fused NVFP4 Triton kernel
             out = fused_dequant_gemm(
-                self.weight_packed, x_act, self.scales, group_size=self.group_size
+                self.weight_packed,
+                x_act,
+                self.scales,
+                group_size=self.group_size,
+                activation=self.activation,
             )
             if self.bias is not None:
                 out = out + self.bias
             return out
         else:
             # BF16 no-quantization fallback
-            return F.linear(x_act, self.weight, self.bias)
+            out = F.linear(x_act, self.weight, self.bias)
+            if self.activation == "silu":
+                out = F.silu(out)
+            elif self.activation == "relu":
+                out = F.relu(out)
+            return out
 
     def extra_repr(self) -> str:
         """Returns string representation with quantization info."""
