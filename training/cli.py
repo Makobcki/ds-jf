@@ -374,7 +374,20 @@ def main() -> None:
         dist_cfg = train_cfg["training"]["distillation"]
         rt_cfg = train_cfg["training"]["reward_tuning"]
 
+        from models.backbones.decoder import LatentDecoder
         from training.losses.perceptual import VGGPerceptualLoss
+
+        decoder = LatentDecoder(spatial_dim=16)
+        decoder_path = "checkpoints/decoder.pt"
+        if os.path.exists(decoder_path):
+            logger.info("Loading pretrained decoder for perceptual loss from %s", decoder_path)
+            decoder.load_state_dict(torch.load(decoder_path, map_location="cpu"))
+        else:
+            logger.warning("No pretrained decoder found for perceptual loss at %s", decoder_path)
+
+        decoder.eval()
+        for param in decoder.parameters():
+            param.requires_grad = False
 
         trainer = DistillationTrainer(
             student_model=model,
@@ -383,7 +396,7 @@ def main() -> None:
             dataloader=dataloader,
             optimizer_g=optimizer,
             optimizer_d=optimizer_d,
-            perceptual_loss_fn=VGGPerceptualLoss(decoder=None),
+            perceptual_loss_fn=VGGPerceptualLoss(decoder=decoder),
             adversarial_loss_fn=PatchDiscriminatorLoss(),
             reward_loss_fn=RewardLoss(theta_margin=float(rt_cfg.get("theta_margin", 2.0)))
             if rt_enabled
