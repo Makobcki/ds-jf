@@ -199,10 +199,10 @@ def test_img2img_different_prompts_different_output() -> None:
         if m.__class__.__name__ == "CrossAttention":
             if hasattr(m, "out_proj"):
                 torch.nn.init.normal_(m.out_proj.weight, std=0.01)
-            if hasattr(m, "to_k"):
-                torch.nn.init.normal_(m.to_k.weight, std=0.01)
-            if hasattr(m, "to_v"):
-                torch.nn.init.normal_(m.to_v.weight, std=0.01)
+            if hasattr(m, "kv_proj"):
+                torch.nn.init.normal_(m.kv_proj.weight, std=0.01)
+            if hasattr(m, "q_proj"):
+                torch.nn.init.normal_(m.q_proj.weight, std=0.01)
 
     source = torch.randn(1, 3, 32, 32)
 
