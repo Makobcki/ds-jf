@@ -90,6 +90,8 @@ extend-exclude = [
     "data/dataset",
     "runs",
     "samples",
+    ".agents",
+    "superpowers",
 ]
 
 [tool.ruff.lint]
