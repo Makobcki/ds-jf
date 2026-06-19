@@ -361,8 +361,9 @@ class DSJFPipeline(nn.Module):
         kv_caches = self._create_kv_caches() if not self.compile_backbone else None
 
         if cfg_scale > 1.0:
-            # CFG: create unconditional embeddings (zeros) and double-batch
-            uncond_embeddings = torch.zeros_like(text_embeddings)
+            # CFG/Autoguidance: create unconditional baseline using degraded conditioning
+            # (text dropout) instead of zero embeddings
+            uncond_embeddings = torch.nn.functional.dropout(text_embeddings, p=0.5, training=True)
 
             def cfg_backbone(
                 z: torch.Tensor, t: torch.Tensor, cond: torch.Tensor, **kwargs: Any
