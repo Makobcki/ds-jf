@@ -47,6 +47,29 @@ def mxfp8_activation_checkpointing(enabled: bool) -> typing.Iterator[None]:
         yield
 
 
+class CPAllGather(torch.autograd.Function):
+    """Differentiable All-Gather for Context Parallelism."""
+
+    @staticmethod
+    def forward(ctx: typing.Any, x_local: torch.Tensor, group: typing.Any) -> torch.Tensor:
+        ctx.group = group
+        import torch.distributed as dist
+        world_size = dist.get_world_size(group)
+        tensor_list = [torch.empty_like(x_local) for _ in range(world_size)]
+        dist.all_gather(tensor_list, x_local, group=group)
+        return torch.cat(tensor_list, dim=1)
+
+    @staticmethod
+    def backward(ctx: typing.Any, grad_output: torch.Tensor) -> tuple[torch.Tensor, None]:
+        group = ctx.group
+        import torch.distributed as dist
+        rank = dist.get_rank(group)
+        world_size = dist.get_world_size(group)
+        chunk_size = grad_output.shape[1] // world_size
+        grad_input = grad_output[:, rank * chunk_size : (rank + 1) * chunk_size, :]
+        return grad_input, None
+
+
 class AdaLNZero(nn.Module):
     """Adaptive Layer Normalization (AdaLN-Zero) with global conditioning.
 
@@ -618,11 +641,9 @@ class Jamba2DBackbone(nn.Module):
 
             # Compute exact global attention via Ring Attention
             local_context = self.ring_attn(x_local, group=cp_group)
-
-            # All-gather the results back to the full sequence
-            tensor_list = [torch.empty_like(local_context) for _ in range(world_size)]
-            dist.all_gather(tensor_list, local_context, group=cp_group)
-            global_context = torch.cat(tensor_list, dim=1)
+            
+            # All-gather the results back to the full sequence (differentiable)
+            global_context = CPAllGather.apply(local_context, cp_group)
         else:
             global_context = self.global_attn(x_norm)
 

@@ -247,6 +247,19 @@ class BaseFlowTrainer:
             accum_loss += losses["total_loss"].detach()
 
             if (step_idx + 1) % self.gradient_accumulation_steps == 0:
+                try:
+                    from training.utils.topology import get_cp_group
+                    cp_group = get_cp_group()
+                except ImportError:
+                    cp_group = None
+
+                if cp_group is not None:
+                    import torch.distributed as dist
+                    for param in self.model.parameters():
+                        if param.grad is not None:
+                            dist.all_reduce(param.grad, group=cp_group)
+                            param.grad.div_(dist.get_world_size(cp_group))
+
                 if self.grad_clip is not None:
                     torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
                 self.optimizer.step()
@@ -305,6 +318,19 @@ class BaseFlowTrainer:
         # Handle remaining accumulated gradients
         remaining = len(self.dataloader) % self.gradient_accumulation_steps
         if remaining != 0:
+            try:
+                from training.utils.topology import get_cp_group
+                cp_group = get_cp_group()
+            except ImportError:
+                cp_group = None
+
+            if cp_group is not None:
+                import torch.distributed as dist
+                for param in self.model.parameters():
+                    if param.grad is not None:
+                        dist.all_reduce(param.grad, group=cp_group)
+                        param.grad.div_(dist.get_world_size(cp_group))
+
             if self.grad_clip is not None:
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
             self.optimizer.step()
