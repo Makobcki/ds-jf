@@ -43,7 +43,7 @@ def test_multi_dimensional_evaluator() -> None:
     assert "fid" in scores
     assert "image_reward" in scores
     assert "hps_v2" in scores
-    assert "dpg_bench" in scores
+    assert "dpg_bench_clip_proxy" in scores
 
     for k, v in scores.items():
         assert isinstance(v, (int, float)), f"Expected numeric score for {k}, got {type(v)}"
@@ -52,4 +52,4 @@ def test_multi_dimensional_evaluator() -> None:
     assert "avg_fid" in dataset_scores
     assert "avg_image_reward" in dataset_scores
     assert "avg_hps_v2" in dataset_scores
-    assert "avg_dpg_bench" in dataset_scores
+    assert "avg_dpg_bench_clip_proxy" in dataset_scores

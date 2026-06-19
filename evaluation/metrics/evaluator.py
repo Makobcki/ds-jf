@@ -19,6 +19,7 @@ class MultiDimensionalEvaluator:
     """Evaluates generated images across multiple quality and preference dimensions.
 
     Integrates FID, ImageReward, HPSv2, and DPG-Bench to assess performance.
+    Note: DPG-Bench is computed as a token-level CLIP-based proxy, not a full VQA-based evaluation.
     """
 
     def __init__(self, device: str = "cuda" if torch.cuda.is_available() else "cpu") -> None:
@@ -145,7 +146,7 @@ class MultiDimensionalEvaluator:
             "fid": float(fid),
             "image_reward": float(image_reward),
             "hps_v2": float(hps_v2),
-            "dpg_bench": float(dpg_bench),
+            "dpg_bench_clip_proxy": float(dpg_bench),
         }
 
     def evaluate_batch(
@@ -166,7 +167,7 @@ class MultiDimensionalEvaluator:
                 - 'fid'
                 - 'image_reward'
                 - 'hps_v2'
-                - 'dpg_bench'
+                - 'dpg_bench_clip_proxy'
         """
         if self.is_offline:
             return self._compute_fallback_metrics(images, prompts, reference_images)
@@ -259,7 +260,7 @@ class MultiDimensionalEvaluator:
                 "fid": fid_score,
                 "image_reward": avg_image_reward,
                 "hps_v2": avg_hps_v2,
-                "dpg_bench": avg_dpg_bench,
+                "dpg_bench_clip_proxy": avg_dpg_bench,
             }
 
         except Exception:
@@ -320,5 +321,5 @@ class MultiDimensionalEvaluator:
             "avg_fid": batch_scores["fid"],
             "avg_image_reward": batch_scores["image_reward"],
             "avg_hps_v2": batch_scores["hps_v2"],
-            "avg_dpg_bench": batch_scores["dpg_bench"],
+            "avg_dpg_bench_clip_proxy": batch_scores["dpg_bench_clip_proxy"],
         }
