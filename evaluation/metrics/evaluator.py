@@ -271,6 +271,11 @@ class MultiDimensionalEvaluator:
                 ref_inputs = {k: v.to(self.device) for k, v in ref_inputs.items()}
 
                 ref_outputs = self.clip_model.get_image_features(**ref_inputs)
+                if not isinstance(ref_outputs, torch.Tensor):
+                    if hasattr(ref_outputs, "pooler_output"):
+                        ref_outputs = ref_outputs.pooler_output
+                    else:
+                        ref_outputs = ref_outputs[1]
 
                 # Compute stats
                 mu1, sigma1 = self._get_embedding_stats(image_embeds)
