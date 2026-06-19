@@ -131,7 +131,8 @@ class UnifiedDualHeadEncoder(nn.Module):
                 self.stream_sem = torch.cuda.Stream(device=img.device, priority=-1)
 
             # Ensure Semantic stream waits for trunk features to be ready in the default stream
-            self.stream_sem.wait_stream(torch.cuda.current_stream())
+            curr_stream = torch.cuda.current_stream(device=img.device)
+            self.stream_sem.wait_stream(curr_stream)
 
             # 1. Spatial Head & RVQ (Executes in default Stream 0)
             spatial_unquantized = self.spatial_head(shared_feats)  # (B, C_s, H_t, W_t)
@@ -154,10 +155,10 @@ class UnifiedDualHeadEncoder(nn.Module):
                 semantic_features = self.semantic_proj(attn_out.squeeze(1))  # (B, C_sem)
 
             # Synchronize default stream with the Semantic stream
-            torch.cuda.current_stream().wait_stream(self.stream_sem)
+            curr_stream.wait_stream(self.stream_sem)
 
             # Prevent PyTorch's caching allocator from freeing semantic_features prematurely
-            semantic_features.record_stream(torch.cuda.current_stream())
+            semantic_features.record_stream(curr_stream)
         else:
             # CPU fallback (sequential execution)
             # 1. Spatial Head & RVQ
