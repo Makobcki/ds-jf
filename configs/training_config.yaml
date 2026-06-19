@@ -26,6 +26,7 @@ training:
 
   distillation:
     teacher_model_path: "checkpoints/teacher_flow_matching"
+    teacher_steps: 50
     num_steps: 4  # Target few-step student inference steps
     adversarial_weight: 0.1
     perceptual_weight: 0.5

@@ -46,6 +46,7 @@ class DistillationTrainer:
         teacher_pipeline: Any | None = None,
         gradient_accumulation_steps: int = 1,
         log_interval: int = 10,
+        teacher_steps: int = 50,
         profiler_cfg: dict | None = None,
         total_steps: int | None = None,
     ) -> None:
@@ -83,6 +84,7 @@ class DistillationTrainer:
 
         self.gradient_accumulation_steps = max(1, gradient_accumulation_steps)
         self.log_interval = log_interval
+        self.teacher_steps = teacher_steps
         self.global_step = 0
         self.total_steps = total_steps
         self._ema_step_time = None
@@ -141,6 +143,8 @@ class DistillationTrainer:
                 self.discriminator = self.discriminator.to(f"cuda:{local_rank}")
                 if self.teacher is not None:
                     self.teacher = self.teacher.to(f"cuda:{local_rank}")
+                if self.perceptual_loss is not None:
+                    self.perceptual_loss = self.perceptual_loss.to(f"cuda:{local_rank}")
             if self.student.__class__.__name__ != "FullyShardedDataParallel":
                 self.student = FSDP(self.student)
                 if optimizer_g is not None:
@@ -162,6 +166,8 @@ class DistillationTrainer:
             self.student.to(device)
             self.teacher.to(device)
             self.discriminator.to(device)
+            if self.perceptual_loss is not None:
+                self.perceptual_loss.to(device)
 
     def _is_pipeline_mode(self) -> bool:
         return self.student_pipeline is not None
@@ -212,14 +218,23 @@ class DistillationTrainer:
             cond = batch["text_embeddings"].to(self.device, dtype=model_dtype, non_blocking=True)
 
         student_backbone = self._get_student_backbone()
-        # teacher_backbone = self._get_teacher_backbone()
+        teacher_backbone = self._get_teacher_backbone()
+
+        noise = torch.randn_like(x1)
 
         # Teacher's trajectory (50-steps simulation or cached teacher output)
         with torch.no_grad():
-            real_outputs = x1  # Simulating teacher/real outputs (in practice could run teacher ODE)
+            from models.flow.flow_matching import HeunODESolver
+
+            teacher_solver = getattr(self, "teacher_solver", None)
+            if teacher_solver is None:
+                teacher_steps = getattr(self, "teacher_steps", 50)
+                teacher_solver = HeunODESolver(steps=teacher_steps)
+                self.teacher_solver = teacher_solver
+
+            real_outputs = teacher_solver.solve(teacher_backbone, noise, cond)
 
         # Student's trajectory (differentiable solver output)
-        noise = torch.randn_like(x1)
         student_outputs = self.solver.solve(student_backbone, noise, cond)
 
         # 1. Discriminator Loss
