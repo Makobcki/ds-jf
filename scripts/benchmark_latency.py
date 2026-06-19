@@ -11,6 +11,7 @@ from training.logger import setup_logger
 
 logger = setup_logger("benchmark_latency")
 
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="DS-JF Latency Benchmark")
     parser.add_argument("--model_config", type=str, default="configs/model_config.yaml")
@@ -24,6 +25,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--compile", action="store_true", help="Compile backbone")
     return parser.parse_args()
 
+
 def main() -> None:
     args = parse_args()
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -35,14 +37,16 @@ def main() -> None:
     pipeline = pipeline.to(device)
     pipeline.eval()
 
-    latent_size = args.height // 16  # approximate 
-    
+    latent_size = args.height // 16  # approximate
+
     text_embs = pipeline._make_dummy_text_embeddings(args.batch_size, device=device)
 
     logger.info(f"Warming up for {args.warmup} iterations...")
     with torch.no_grad():
         for _ in range(args.warmup):
-            _ = pipeline.generate(text_embeddings=text_embs, num_steps=args.steps, latent_size=latent_size)
+            _ = pipeline.generate(
+                text_embeddings=text_embs, num_steps=args.steps, latent_size=latent_size
+            )
 
     if torch.cuda.is_available():
         torch.cuda.synchronize()
@@ -54,7 +58,9 @@ def main() -> None:
             if torch.cuda.is_available():
                 torch.cuda.synchronize()
             start = time.perf_counter()
-            _ = pipeline.generate(text_embeddings=text_embs, num_steps=args.steps, latent_size=latent_size)
+            _ = pipeline.generate(
+                text_embeddings=text_embs, num_steps=args.steps, latent_size=latent_size
+            )
             if torch.cuda.is_available():
                 torch.cuda.synchronize()
             end = time.perf_counter()
@@ -63,7 +69,7 @@ def main() -> None:
     avg_time = sum(times) / len(times)
     min_time = min(times)
     max_time = max(times)
-    
+
     logger.info("=== Latency Benchmark Results ===")
     logger.info(f"Resolution: {args.height}x{args.width}")
     logger.info(f"Steps: {args.steps}")
@@ -71,11 +77,12 @@ def main() -> None:
     logger.info(f"Average Latency: {avg_time:.2f} ms")
     logger.info(f"Min Latency: {min_time:.2f} ms")
     logger.info(f"Max Latency: {max_time:.2f} ms")
-    
+
     if avg_time < 100:
         logger.info("Target met: < 100ms latency!")
     else:
         logger.warning("Target NOT met: > 100ms latency.")
+
 
 if __name__ == "__main__":
     main()
