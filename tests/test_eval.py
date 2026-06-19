@@ -40,7 +40,7 @@ def test_multi_dimensional_evaluator() -> None:
     prompts = ["a beautiful sunset", "a futuristic city"]
 
     scores = evaluator.evaluate_batch(images, prompts)
-    assert "fid" in scores
+    assert "clip_fid" in scores
     assert "image_reward" in scores
     assert "hps_v2" in scores
     assert "dpg_bench_clip_proxy" in scores
@@ -49,7 +49,27 @@ def test_multi_dimensional_evaluator() -> None:
         assert isinstance(v, (int, float)), f"Expected numeric score for {k}, got {type(v)}"
 
     dataset_scores = evaluator.evaluate_dataset("dummy_dir", prompts)
-    assert "avg_fid" in dataset_scores
+    assert "avg_clip_fid" in dataset_scores
     assert "avg_image_reward" in dataset_scores
     assert "avg_hps_v2" in dataset_scores
     assert "avg_dpg_bench_clip_proxy" in dataset_scores
+
+
+def test_optional_inception_fid() -> None:
+    """Verifies that MultiDimensionalEvaluator can compute inception_fid when requested."""
+    evaluator = MultiDimensionalEvaluator(use_inception_fid=True)
+    if not getattr(evaluator, "use_inception_fid", False):
+        import pytest
+
+        pytest.skip("torchmetrics not installed or initialization failed")
+
+    batch_size = 2
+    images = torch.randn(batch_size, 3, 32, 32)
+    prompts = ["a beautiful sunset", "a futuristic city"]
+
+    scores = evaluator.evaluate_batch(images, prompts)
+    assert "inception_fid" in scores
+    assert isinstance(scores["inception_fid"], (int, float))
+
+    dataset_scores = evaluator.evaluate_dataset("dummy_dir", prompts)
+    assert "avg_inception_fid" in dataset_scores

@@ -557,7 +557,7 @@ def eval_main() -> None:
     results = evaluator.evaluate_dataset("dummy_dir", ["sample prompt"])
 
     logger.info("================== Performance Dashboard ==================")
-    logger.info("FID Score:          %.2f  (Lower is better)", results["avg_fid"])
+    logger.info("FID Score:          %.2f  (Lower is better)", results["avg_clip_fid"])
     logger.info("ImageReward Score:  %.2f  (Higher is better)", results["avg_image_reward"])
     logger.info("HPSv2 Score:        %.2f  (Higher is better)", results["avg_hps_v2"])
     logger.info("DPG-Bench Score:    %.2f%% (Higher is better)", results["avg_dpg_bench"])

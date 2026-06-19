@@ -196,10 +196,10 @@ def main() -> None:
             logger.info(
                 "[%s Results] FID: %.2f | ImageReward: %.2f | HPSv2: %.2f | DPG-Bench: %.2f%%",
                 name,
-                metrics["fid"],
+                metrics["clip_fid"],
                 metrics["image_reward"],
                 metrics["hps_v2"],
-                metrics["dpg_bench"],
+                metrics["dpg_bench_clip_proxy"],
             )
 
         except Exception as e:

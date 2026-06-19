@@ -25,8 +25,9 @@ dependencies = [
     "google-antigravity>=0.1.0",
     "POT",
     "bitsandbytes",
-    "fastapi>=0.137.2",
-    "httpx>=0.28.1",
+    "torchmetrics>=1.9.0",
+    "torch-fidelity>=0.4.0",
+    "scipy>=1.17.1",
 ]
 
 [project.optional-dependencies]

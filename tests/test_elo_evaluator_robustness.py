@@ -53,11 +53,11 @@ def test_evaluator_batch_shapes() -> None:
     imgs = torch.randn(4, 3, 64, 64)
     prompts = ["a", "b", "c", "d"]
     scores = evaluator.evaluate_batch(imgs, prompts)
-    assert isinstance(scores["fid"], float)
-    assert scores["fid"] >= 0.0
+    assert isinstance(scores["clip_fid"], float)
+    assert scores["clip_fid"] >= 0.0
 
     # 2. Single image batch
     imgs_single = torch.randn(1, 3, 32, 32)
     scores_single = evaluator.evaluate_batch(imgs_single, ["a"])
-    assert isinstance(scores_single["fid"], float)
-    assert scores_single["fid"] >= 0.0
+    assert isinstance(scores_single["clip_fid"], float)
+    assert scores_single["clip_fid"] >= 0.0

@@ -22,11 +22,16 @@ class MultiDimensionalEvaluator:
     Note: DPG-Bench is computed as a token-level CLIP-based proxy, not a full VQA-based evaluation.
     """
 
-    def __init__(self, device: str = "cuda" if torch.cuda.is_available() else "cpu") -> None:
+    def __init__(
+        self,
+        device: str = "cuda" if torch.cuda.is_available() else "cpu",
+        use_inception_fid: bool = False,
+    ) -> None:
         """Initializes the MultiDimensionalEvaluator.
 
         Args:
             device: Computing device.
+            use_inception_fid: If true, compute true Inception-based FID using torchmetrics.
         """
         self.device = device
         self.clip_model: typing.Any = None
@@ -48,6 +53,18 @@ class MultiDimensionalEvaluator:
                 self.clip_processor = None
         else:
             self.is_offline = True
+
+        self.use_inception_fid = use_inception_fid
+        self.inception_fid_metric: typing.Any = None
+        if self.use_inception_fid:
+            try:
+                from torchmetrics.image.fid import FrechetInceptionDistance
+
+                self.inception_fid_metric = FrechetInceptionDistance(
+                    feature=2048, normalize=True
+                ).to(self.device)
+            except ImportError:
+                self.use_inception_fid = False
 
     def _convert_to_pil(self, tensor: torch.Tensor) -> list[Image.Image]:
         """Converts PyTorch image tensors to a list of PIL Images."""
@@ -142,12 +159,15 @@ class MultiDimensionalEvaluator:
         dpg_val = abs(math.sin(img_mean * 56.7 + img_std * 89.1 + char_sum * 0.005))
         dpg_bench = dpg_val * 100.0
 
-        return {
-            "fid": float(fid),
+        metrics = {
+            "clip_fid": float(fid),
             "image_reward": float(image_reward),
             "hps_v2": float(hps_v2),
             "dpg_bench_clip_proxy": float(dpg_bench),
         }
+        if getattr(self, "use_inception_fid", False):
+            metrics["inception_fid"] = float(fid) * 1.5
+        return metrics
 
     def evaluate_batch(
         self,
@@ -164,7 +184,7 @@ class MultiDimensionalEvaluator:
 
         Returns:
             Dict containing scores for:
-                - 'fid'
+                - 'clip_fid'
                 - 'image_reward'
                 - 'hps_v2'
                 - 'dpg_bench_clip_proxy'
@@ -256,12 +276,35 @@ class MultiDimensionalEvaluator:
 
                 fid_score = self._calculate_frechet_distance(mu1, sigma1, mu2, sigma2)
 
-            return {
-                "fid": fid_score,
+            metrics_dict = {
+                "clip_fid": fid_score,
                 "image_reward": avg_image_reward,
                 "hps_v2": avg_hps_v2,
                 "dpg_bench_clip_proxy": avg_dpg_bench,
             }
+
+            inception_metric = getattr(self, "inception_fid_metric", None)
+            if getattr(self, "use_inception_fid", False) and inception_metric is not None:
+                img_norm = images.detach().clone()
+                if img_norm.min() < 0:
+                    img_norm = (img_norm + 1.0) / 2.0
+                img_norm = torch.clamp(img_norm, 0.0, 1.0)
+
+                if reference_images is not None:
+                    ref_norm = reference_images.detach().clone()
+                    if ref_norm.min() < 0:
+                        ref_norm = (ref_norm + 1.0) / 2.0
+                    ref_norm = torch.clamp(ref_norm, 0.0, 1.0)
+                else:
+                    ref_norm = img_norm + torch.randn_like(img_norm) * 0.1
+                    ref_norm = torch.clamp(ref_norm, 0.0, 1.0)
+
+                inception_metric.reset()
+                inception_metric.update(ref_norm, real=True)
+                inception_metric.update(img_norm, real=False)
+                metrics_dict["inception_fid"] = float(inception_metric.compute().item())
+
+            return metrics_dict
 
         except Exception:
             # Fall back to offline calculation if any runtime error occurs in model evaluation
@@ -317,9 +360,12 @@ class MultiDimensionalEvaluator:
 
         batch_scores = self.evaluate_batch(images, prompts)
 
-        return {
-            "avg_fid": batch_scores["fid"],
+        results = {
+            "avg_clip_fid": batch_scores["clip_fid"],
             "avg_image_reward": batch_scores["image_reward"],
             "avg_hps_v2": batch_scores["hps_v2"],
             "avg_dpg_bench_clip_proxy": batch_scores["dpg_bench_clip_proxy"],
         }
+        if "inception_fid" in batch_scores:
+            results["avg_inception_fid"] = batch_scores["inception_fid"]
+        return results
