@@ -42,12 +42,12 @@ class LearnedScanRouter(nn.Module):
             nn.Linear(hidden_dim, num_routes),
         )
 
-    def forward(self, x: torch.Tensor, hard: bool = True) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, hard: bool = False) -> torch.Tensor:
         """Forward pass predicting the route weights.
 
         Args:
             x: Early feature map of shape (B, C, H, W).
-            hard: Whether to use straight-through discrete one-hot estimation.
+            hard: Whether to use straight-through discrete one-hot estimation. Default False.
 
         Returns:
             Gated routing weights of shape (B, num_routes).
