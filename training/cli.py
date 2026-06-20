@@ -171,9 +171,7 @@ def main() -> None:
         if args.resume:
             trainer.global_step = ckpt_info.get("global_step", 0)
 
-        is_overfit = train_cfg["training"].get("overfitting", {}).get("enabled", False) or (
-            args.mode == "overfit"
-        )
+        is_overfit = args.mode == "overfit"
         overfit_batch = None
         if is_overfit:
             overfit_steps = train_cfg["training"]["overfitting"].get("steps", 100)
@@ -447,9 +445,7 @@ def main() -> None:
         if args.resume and os.path.exists(args.resume):
             trainer.global_step = ckpt_info.get("global_step", 0)
 
-        is_overfit = train_cfg["training"].get("overfitting", {}).get("enabled", False) or (
-            args.mode == "overfit"
-        )
+        is_overfit = args.mode == "overfit"
         overfit_batch = None
         if is_overfit:
             overfit_steps = train_cfg["training"]["overfitting"].get("steps", 100)

@@ -16,7 +16,6 @@ training:
     path_type: "linear"
 
   overfitting:
-    enabled: true
     steps: 10
 
   ema:

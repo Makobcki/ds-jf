@@ -177,8 +177,6 @@ def validate_training_config(cfg: dict[str, Any]) -> None:
         overfitting = training["overfitting"]
         if not isinstance(overfitting, dict):
             raise ValidationError("'training.overfitting' must be a dictionary.")
-        if "enabled" in overfitting and not isinstance(overfitting["enabled"], bool):
-            raise ValidationError("'training.overfitting.enabled' must be a boolean.")
         if "steps" in overfitting and (
             not isinstance(overfitting["steps"], int) or overfitting["steps"] <= 0
         ):

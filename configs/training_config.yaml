@@ -22,7 +22,6 @@ training:
     path_type: "linear"  # Straight-line ODE trajectory
 
   overfitting:
-    enabled: false
     steps: 100
 
   ema:
