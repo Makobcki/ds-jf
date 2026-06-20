@@ -130,10 +130,10 @@ def _log_benchmark(direction: str, latency_ms: float, mem_allocated: int) -> Non
 
 @triton.jit
 def fused_dequant_gemm_kernel(
-    w_ptr: Any,
-    x_ptr: Any,
-    y_ptr: Any,
-    scales_ptr: Any,
+    w_ptr: tl.tensor,  # type: ignore
+    x_ptr: tl.tensor,  # type: ignore
+    y_ptr: tl.tensor,  # type: ignore
+    scales_ptr: tl.tensor,  # type: ignore
     M: int,
     N: int,
     K: int,
@@ -143,6 +143,8 @@ def fused_dequant_gemm_kernel(
     stride_bn: int,
     stride_cm: int,
     stride_cn: int,
+    stride_sn: int,
+    stride_sk: int,
     BLOCK_SIZE_M: tl.constexpr,  # type: ignore
     # type: ignore
     BLOCK_SIZE_N: tl.constexpr,  # type: ignore
@@ -190,7 +192,7 @@ def fused_dequant_gemm_kernel(
         # Load scales. Scales are block-wise (group_size)
         # We pass GROUP_SIZE as a constexpr
         k_idx_group = k_idx // GROUP_SIZE
-        s_tile_ptr = scales_ptr + offs_bn[:, None] * stride_bn + k_idx_group * stride_bk
+        s_tile_ptr = scales_ptr + offs_bn[:, None] * stride_sn + k_idx_group * stride_sk
 
         a_val = tl.load(a_tile_ptr, mask=a_mask, other=0.0)
         w_val_packed = tl.load(w_tile_ptr, mask=w_mask, other=0).to(tl.int32)
@@ -222,10 +224,10 @@ def fused_dequant_gemm_kernel(
 
 @triton.jit
 def fused_dequant_gemm_backward_x_kernel(
-    dy_ptr: Any,
-    w_ptr: Any,
-    dx_ptr: Any,
-    scales_ptr: Any,
+    dy_ptr: tl.tensor,  # type: ignore
+    w_ptr: tl.tensor,  # type: ignore
+    dx_ptr: tl.tensor,  # type: ignore
+    scales_ptr: tl.tensor,  # type: ignore
     M: int,
     N: int,
     K: int,
@@ -235,6 +237,8 @@ def fused_dequant_gemm_backward_x_kernel(
     stride_bn: int,
     stride_dxm: int,
     stride_dxk: int,
+    stride_sn: int,
+    stride_sk: int,
     BLOCK_SIZE_M: tl.constexpr,  # type: ignore
     # type: ignore
     BLOCK_SIZE_N: tl.constexpr,  # type: ignore
@@ -276,7 +280,7 @@ def fused_dequant_gemm_backward_x_kernel(
 
         # Scale pointer: group-wise indexing
         k_idx_group = offs_bk[None, :] // GROUP_SIZE
-        s_tile_ptr = scales_ptr + n_offs[:, None] * stride_bn + k_idx_group * stride_bk
+        s_tile_ptr = scales_ptr + n_offs[:, None] * stride_sn + k_idx_group * stride_sk
 
         dy_val = tl.load(dy_tile_ptr, mask=dy_mask, other=0.0)
         w_val_packed = tl.load(w_tile_ptr, mask=w_mask, other=0).to(tl.int32)
@@ -302,12 +306,12 @@ def fused_dequant_gemm_backward_x_kernel(
 
 @triton.jit
 def fused_dequant_gemm_backward_w_s_kernel(
-    dy_ptr: Any,
-    x_ptr: Any,
-    dw_ptr: Any,
-    ds_ptr: Any,
-    w_ptr: Any,
-    scales_ptr: Any,
+    dy_ptr: tl.tensor,  # type: ignore
+    x_ptr: tl.tensor,  # type: ignore
+    dw_ptr: tl.tensor,  # type: ignore
+    ds_ptr: tl.tensor,  # type: ignore
+    w_ptr: tl.tensor,  # type: ignore
+    scales_ptr: tl.tensor,  # type: ignore
     M: int,
     N: int,
     K: int,
@@ -317,6 +321,8 @@ def fused_dequant_gemm_backward_w_s_kernel(
     stride_xk: int,
     stride_wn: int,
     stride_wk: int,
+    stride_sn: int,
+    stride_sk: int,
     BLOCK_SIZE_M: tl.constexpr,  # type: ignore
     # type: ignore
     BLOCK_SIZE_N: tl.constexpr,  # type: ignore
@@ -372,7 +378,7 @@ def fused_dequant_gemm_backward_w_s_kernel(
     w_tile_ptr = w_ptr + offs_bn[:, None] * stride_wn + k_idx_byte * stride_wk
 
     k_idx_group = offs_bk[None, :] // GROUP_SIZE
-    s_tile_ptr = scales_ptr + offs_bn[:, None] * stride_wn + k_idx_group * stride_wk
+    s_tile_ptr = scales_ptr + offs_bn[:, None] * stride_sn + k_idx_group * stride_sk
 
     w_val_packed = tl.load(w_tile_ptr, mask=w_mask, other=0).to(tl.int32)
     s_val = tl.load(s_tile_ptr, mask=w_mask, other=0.0)
@@ -484,6 +490,8 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                     weights.stride(0),  # stride_bk, stride_bn
                     out.stride(0),
                     out.stride(1),
+                    scales.stride(0),
+                    scales.stride(1),
                     BLOCK_SIZE_M=128,
                     BLOCK_SIZE_N=128,
                     BLOCK_SIZE_K=64,
@@ -618,6 +626,8 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                     weights.stride(0),  # stride_bk, stride_bn
                     grad_activations.stride(0),
                     grad_activations.stride(1),
+                    scales.stride(0),
+                    scales.stride(1),
                     BLOCK_SIZE_M=128,
                     BLOCK_SIZE_N=128,
                     BLOCK_SIZE_K=64,
@@ -642,6 +652,8 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                     activations_flat.stride(1),
                     weights.stride(0),
                     weights.stride(1),  # stride_wn, stride_wk
+                    scales.stride(0),
+                    scales.stride(1),
                     BLOCK_SIZE_M=128,
                     BLOCK_SIZE_N=128,
                     BLOCK_SIZE_K=64,

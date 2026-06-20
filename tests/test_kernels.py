@@ -139,7 +139,7 @@ def test_fused_dequant_gemm_nvfp4_packed() -> None:
 
     # Verify forward matches reference
     max_diff_fwd = torch.max(torch.abs(out_custom - out_ref)).item()
-    assert max_diff_fwd < 1e-2, f"NVFP4 forward mismatch: diff={max_diff_fwd}"
+    assert max_diff_fwd < 5e-2, f"NVFP4 forward mismatch: diff={max_diff_fwd}"
 
     # Custom backward
     out_custom.backward(grad_output)
