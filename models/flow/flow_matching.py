@@ -86,7 +86,9 @@ class ContinuousFlowMatching(nn.Module):
 
         # Compute straight-line interpolation path xt (Rectified Flow)
         # mathematically aligned with target velocity u_t = x1 - x0
-        xt = t_broadcast * x1 + (1 - t_broadcast) * x0
+        # Add sigma_min noise for trajectory regularization
+        noise = torch.randn_like(x0)
+        xt = t_broadcast * x1 + (1 - t_broadcast) * x0 + self.sigma_min * noise
 
         # Ground truth target velocity: u_t(x1, x0) = x1 - x0
         ut = x1 - x0
