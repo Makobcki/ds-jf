@@ -17,7 +17,7 @@ class Mamba2DMixer(nn.Module):
         self,
         dim: int,
         state_dim: int = 64,
-        d_conv: int = 4,
+        d_conv: int = 3,
         expand: int = 2,
         scan_directions: int = 4,
         ssm_version: str = "ssd",
@@ -53,7 +53,7 @@ class Mamba2DMixer(nn.Module):
             in_channels=self.inner_dim,
             out_channels=self.inner_dim,
             kernel_size=d_conv,
-            padding="same",
+            padding=d_conv // 2,
             groups=self.inner_dim,
             bias=True,
         )
