@@ -17,6 +17,7 @@ from training.utils.io import load_yaml_config
 # Enable TF32 for faster training on Ampere+
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
+torch.autograd.set_detect_anomaly(True)
 
 logger = setup_logger("cli")
 
@@ -115,9 +116,11 @@ def main() -> None:
         )
 
         if precision == "bf16":
-            pipeline = pipeline.to(dtype=torch.bfloat16)
+            pipeline = pipeline.to(dtype=torch.bfloat16, device=device)
         elif precision == "fp16":
-            pipeline = pipeline.to(dtype=torch.float16)
+            pipeline = pipeline.to(dtype=torch.float16, device=device)
+        else:
+            pipeline = pipeline.to(device=device)
 
         num_params = sum(p.numel() for p in pipeline.parameters())
         logger.info("Model Pipeline initialized. Total parameters: %.2f M", num_params / 1e6)
@@ -289,16 +292,19 @@ def main() -> None:
             logger.warning("Teacher checkpoint not found at %s. Using fresh teacher.", teacher_path)
 
         if precision == "bf16":
-            model = model.to(dtype=torch.bfloat16)
-            teacher_model = teacher_model.to(dtype=torch.bfloat16)
+            model = model.to(dtype=torch.bfloat16, device=device)
+            teacher_model = teacher_model.to(dtype=torch.bfloat16, device=device)
         elif precision == "fp16":
-            model = model.to(dtype=torch.float16)
-            teacher_model = teacher_model.to(dtype=torch.float16)
+            model = model.to(dtype=torch.float16, device=device)
+            teacher_model = teacher_model.to(dtype=torch.float16, device=device)
+        else:
+            model = model.to(device=device)
+            teacher_model = teacher_model.to(device=device)
 
         num_params = sum(p.numel() for p in model.parameters())
         logger.info("Student Model initialized. Total parameters: %.2f M", num_params / 1e6)
 
-        discriminator = PatchDiscriminator(in_channels=16)
+        discriminator = PatchDiscriminator(in_channels=16).to(device=device)
         optimizer = bnb.optim.AdamW8bit(  # type: ignore
             model.parameters(), lr=float(train_cfg["training"]["learning_rate"])
         )
