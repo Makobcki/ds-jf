@@ -100,6 +100,10 @@ def main() -> None:
     grad_clip = float(train_cfg["training"].get("grad_clip", 1.0))
     grad_accum = train_cfg["training"].get("gradient_accumulation_steps", 1)
 
+    is_overfit = args.mode == "overfit"
+    if is_overfit:
+        grad_accum = 1
+
     if args.mode in ("base", "overfit"):
         logger.info("Building DSJFPipeline (end-to-end mode)...")
         from models.pipeline import DSJFPipeline
@@ -177,7 +181,7 @@ def main() -> None:
             )
             overfit_loader = DualSpaceDataLoader(
                 dataset,
-                batch_size=train_cfg["training"]["batch_size"],
+                batch_size=1,
                 num_workers=0,
                 shuffle=False,
             )
@@ -186,6 +190,14 @@ def main() -> None:
             trainer.total_steps = overfit_steps // max(1, grad_accum)
             num_epochs = 1
             start_epoch = 0
+
+            # Recreate scheduler for overfit steps
+            from training.optim.scheduler import get_lr_scheduler
+
+            num_training_steps = overfit_steps
+            num_warmup_steps = max(1, int(num_training_steps * warmup_pct))
+            scheduler = get_lr_scheduler(optimizer, num_warmup_steps, num_training_steps)
+            trainer.lr_scheduler = scheduler
 
         logger.info("Starting Pipeline training loop for %d epochs...", num_epochs)
         for epoch in range(start_epoch, num_epochs):

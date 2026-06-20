@@ -426,9 +426,16 @@ class DSJFPipeline(nn.Module):
             )
 
         # 1. Encode
-        enc_out = self.encode(images)
-        x1 = enc_out["spatial_features"]  # (B, C_s, H_lat, W_lat)
-        quant_loss = enc_out["quantization_loss"]
+        if images.shape[1] == 3:
+            enc_out = self.encode(images)
+            x1 = enc_out["spatial_features"]  # (B, C_s, H_lat, W_lat)
+            quant_loss = enc_out["quantization_loss"]
+            sem_feats = enc_out["semantic_features"]  # (B, C_sem)
+        else:
+            # Input is already latents
+            x1 = images
+            quant_loss = torch.tensor(0.0, device=images.device, dtype=images.dtype)
+            sem_feats = None
 
         # 2. Sample noise
         x0 = torch.randn_like(x1)
@@ -437,16 +444,20 @@ class DSJFPipeline(nn.Module):
 
         # 4. Semantic Alignment Loss (Contrastive CLIP loss)
         assert text_embeddings is not None
-        sem_feats = enc_out["semantic_features"]  # (B, C_sem)
 
-        # Use proper projection instead of zero-pad hack if dimensions mismatch
-        if not hasattr(self, "sem_align_proj") and sem_feats.shape[-1] != text_embeddings.shape[-1]:
-            # This is a temporary projection, ideally encoder semantic_dim should match text embed_dim
-            sem_feats = torch.nn.functional.pad(
-                sem_feats, (0, text_embeddings.shape[-1] - sem_feats.shape[-1])
-            )
-
-        contrastive_loss = self.contrastive_loss_module(sem_feats, text_embeddings)
+        if sem_feats is not None:
+            # Use proper projection instead of zero-pad hack if dimensions mismatch
+            if (
+                not hasattr(self, "sem_align_proj")
+                and sem_feats.shape[-1] != text_embeddings.shape[-1]
+            ):
+                # This is a temporary projection, ideally encoder semantic_dim should match text embed_dim
+                sem_feats = torch.nn.functional.pad(
+                    sem_feats, (0, text_embeddings.shape[-1] - sem_feats.shape[-1])
+                )
+            contrastive_loss = self.contrastive_loss_module(sem_feats, text_embeddings)
+        else:
+            contrastive_loss = torch.tensor(0.0, device=images.device, dtype=images.dtype)
 
         # Collect Load Balancing Loss from routers
         router_loss = torch.tensor(0.0, device=x1.device, dtype=x1.dtype)
