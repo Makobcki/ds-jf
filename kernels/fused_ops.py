@@ -248,7 +248,6 @@ def fused_dequant_gemm_backward_x_kernel(
     GROUP_SIZE: tl.constexpr,  # type: ignore
     # type: ignore
     DTYPE: tl.constexpr,  # type: ignore
-    ACTIVATION: tl.constexpr,  # type: ignore
 ) -> None:
     """Triton backward kernel to compute gradients for activations (dX = dY @ W_dequant).
 
@@ -332,7 +331,6 @@ def fused_dequant_gemm_backward_w_s_kernel(
     GROUP_SIZE: tl.constexpr,  # type: ignore
     # type: ignore
     DTYPE: tl.constexpr,  # type: ignore
-    ACTIVATION: tl.constexpr,  # type: ignore
 ) -> None:
     """Triton backward kernel to compute gradients for weights and scales.
 
@@ -565,6 +563,7 @@ class FusedDequantGemmFunction(torch.autograd.Function):
             and weights.is_cuda
             and activations_flat.is_cuda
             and scales.is_cuda
+            and weights.dtype == torch.uint8
             and getattr(ctx, "activation", "none") == "none"
         )
 
