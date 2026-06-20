@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exponential Moving Average (EMA) shadow model for stable inference.
 
-Standard practice for flow matching and diffusion models: maintaining a
+Standard practice for continuous flow matching models: maintaining a
 shadow copy of model weights with exponential decay ensures the inference
 model converges to a smoother loss surface than the raw training trajectory.
 """

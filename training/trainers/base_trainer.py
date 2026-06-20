@@ -1,11 +1,7 @@
-"""Trainer class for training the Base Continuous Flow Matching model.
+"""Trainer class for training the Continuous Flow Matching model.
 
-Supports two modes:
-1. **Pipeline mode** (preferred): Accepts a DSJFPipeline which handles encoder,
-   backbone, decoder, flow matching, contrastive loss, and quantization routing
-   as a single unified module.
-2. **Legacy mode**: Accepts a bare nn.Module + ContinuousFlowMatching for
-   backward compatibility with existing scripts and tests.
+Accepts a DSJFPipeline which handles encoder, backbone, decoder, flow matching,
+contrastive loss, and quantization routing as a single unified module.
 """
 
 from __future__ import annotations
@@ -13,7 +9,6 @@ from __future__ import annotations
 from typing import Any
 
 import torch
-import torch.nn as nn
 import torch.profiler
 from torch.utils.data import DataLoader
 
@@ -25,20 +20,14 @@ logger = setup_logger("BaseFlowTrainer")
 class BaseFlowTrainer:
     """Trainer for continuous-time Flow Matching models.
 
-    Operates in pipeline mode when initialized with a DSJFPipeline instance
-    (via ``pipeline`` kwarg), using its ``compute_loss()`` method to obtain
+    Operates in pipeline mode using a DSJFPipeline instance to obtain
     the full training loss (flow + quantization + semantic alignment).
-
-    Falls back to legacy mode when initialized with a bare model + CFM,
-    computing only the raw flow matching MSE loss.
     """
 
     def __init__(
         self,
-        model: nn.Module | None = None,
         dataloader: DataLoader | None = None,
         optimizer: torch.optim.Optimizer | None = None,
-        cfm: Any | None = None,
         grad_clip: float | None = None,
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
         lr_scheduler: Any | None = None,
@@ -51,16 +40,13 @@ class BaseFlowTrainer:
         """Initializes the BaseFlowTrainer.
 
         Args:
-            model: The velocity prediction model (legacy mode).
-                Ignored when ``pipeline`` is provided.
             dataloader: DataLoader with cached latents.
             optimizer: Optimizer.
-            cfm: CFM helper (legacy mode). Ignored when ``pipeline`` is provided.
+
             grad_clip: Value to clip gradients to.
             device: Training device.
             lr_scheduler: Learning rate scheduler.
             pipeline: DSJFPipeline instance for end-to-end training.
-                When provided, ``model`` and ``cfm`` are ignored.
             gradient_accumulation_steps: Number of micro-batches to accumulate
                 before an optimizer step.
             log_interval: Log training metrics every N steps.
@@ -68,7 +54,6 @@ class BaseFlowTrainer:
             total_steps: Total number of training steps for ETA calculation.
         """
         self.pipeline = pipeline
-        self.cfm = cfm
         self.grad_clip = grad_clip
         self.device = device
         self.lr_scheduler = lr_scheduler
@@ -113,12 +98,9 @@ class BaseFlowTrainer:
             self.profiler.start()
 
         # Resolve the trainable module
-        if pipeline is not None:
-            self.model = pipeline
-        elif model is not None:
-            self.model = model
-        else:
-            raise ValueError("Either `pipeline` or `model` must be provided.")
+        if pipeline is None:
+            raise ValueError("`pipeline` must be provided.")
+        self.model = pipeline
 
         import os
 
@@ -157,10 +139,6 @@ class BaseFlowTrainer:
         if not dist.is_initialized():
             self.model.to(self.device)
 
-    def _is_pipeline_mode(self) -> bool:
-        """Returns True if operating in pipeline mode."""
-        return self.pipeline is not None
-
     def _compute_step_loss(
         self,
         batch: dict[str, Any],
@@ -175,40 +153,14 @@ class BaseFlowTrainer:
         Returns:
             Dictionary containing 'total_loss' and per-component losses.
         """
-        if self._is_pipeline_mode():
-            assert self.pipeline is not None
-            images_or_latents = batch.get("images", batch.get("latents"))
-            if images_or_latents is None:
-                raise KeyError("Batch must contain 'images' or 'latents' key.")
+        assert self.pipeline is not None
+        images_or_latents = batch.get("images", batch.get("latents"))
+        if images_or_latents is None:
+            raise KeyError("Batch must contain 'images' or 'latents' key.")
 
-            x = images_or_latents.to(self.device, dtype=model_dtype, non_blocking=True)
-            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype, non_blocking=True)
-            return self.pipeline.compute_loss(x, cond)
-        else:
-            # Legacy mode: bare model + CFM
-            assert self.cfm is not None
-            x1 = batch["latents"].to(self.device, dtype=model_dtype, non_blocking=True)
-            cond = batch["text_embeddings"].to(self.device, dtype=model_dtype, non_blocking=True)
-            x0 = torch.randn_like(x1)
-
-            loss = self.cfm.compute_loss(self.model, x1, x0, cond)
-
-            # Collect Load Balancing Loss from routers
-            router_loss = torch.tensor(0.0, device=x1.device, dtype=x1.dtype)
-            if hasattr(self.model, "backbone") and hasattr(self.model.backbone, "blocks"):
-                for block in self.model.backbone.blocks:  # type: ignore
-                    if hasattr(block, "router"):
-                        router_loss += getattr(block.router, "load_balancing_loss", 0.0)
-
-            # Weight for router loss could be configurable, e.g. 0.01
-            router_weight = 0.01
-            total_loss = loss + router_weight * router_loss
-
-            return {
-                "total_loss": total_loss,
-                "flow_loss": loss,
-                "router_loss": router_loss,
-            }
+        x = images_or_latents.to(self.device, dtype=model_dtype, non_blocking=True)
+        cond = batch["text_embeddings"].to(self.device, dtype=model_dtype, non_blocking=True)
+        return self.pipeline.compute_loss(x, cond)
 
     def train_epoch(self, epoch: int = 0) -> float:
         """Trains the model for one epoch.
@@ -249,12 +201,14 @@ class BaseFlowTrainer:
             if (step_idx + 1) % self.gradient_accumulation_steps == 0:
                 try:
                     from training.utils.topology import get_cp_group
+
                     cp_group = get_cp_group()
                 except ImportError:
                     cp_group = None
 
                 if cp_group is not None:
                     import torch.distributed as dist
+
                     for param in self.model.parameters():
                         if param.grad is not None:
                             dist.all_reduce(param.grad, group=cp_group)
@@ -320,12 +274,14 @@ class BaseFlowTrainer:
         if remaining != 0:
             try:
                 from training.utils.topology import get_cp_group
+
                 cp_group = get_cp_group()
             except ImportError:
                 cp_group = None
 
             if cp_group is not None:
                 import torch.distributed as dist
+
                 for param in self.model.parameters():
                     if param.grad is not None:
                         dist.all_reduce(param.grad, group=cp_group)

@@ -67,7 +67,7 @@ class QuantizedLinear(nn.Module):
             bias: Whether to include a bias parameter.
             precision: Target precision format. Accepted values:
                 - ``"NVFP8"`` / ``"FP8"``: Use FP8 E4M3FN quantization (default).
-                - ``"NVFP4"``: Legacy mode — uses ``fused_dequant_gemm`` kernel.
+                - ``"NVFP4"``: NVFP4 mode — uses ``fused_dequant_gemm`` kernel.
                 - ``"BF16"``: No quantization, use standard BF16 linear.
             activation_precision: Target precision for activations.
             group_size: Size of the group for NVFP4 scaling.
@@ -95,7 +95,7 @@ class QuantizedLinear(nn.Module):
                 torch.ones(1, dtype=torch.float32),
             )
 
-            # Scale for the simulation path (legacy compat)
+            # Scale for the simulation path
             self.scale = nn.Parameter(torch.ones(out_features, in_features), requires_grad=False)
         else:
             # NVFP4 / BF16 path
@@ -159,7 +159,7 @@ class QuantizedLinear(nn.Module):
         if self.use_fp8:
             return self._fp8_forward(x)
         else:
-            return self._legacy_forward(x)
+            return self._fallback_forward(x)
 
     def _fp8_forward(self, x: torch.Tensor) -> torch.Tensor:
         """FP8 quantized forward pass.
@@ -188,7 +188,7 @@ class QuantizedLinear(nn.Module):
             out = F.relu(out)
         return out.to(x.dtype)  # Cast back to input dtype for residual compatibility
 
-    def _legacy_forward(self, x: torch.Tensor) -> torch.Tensor:
+    def _fallback_forward(self, x: torch.Tensor) -> torch.Tensor:
         """Fallback forward pass for NVFP4 or BF16.
 
         If NVFP4: Uses the fused dequant GEMM kernel.

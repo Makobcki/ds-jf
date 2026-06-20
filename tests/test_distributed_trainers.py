@@ -32,7 +32,6 @@ def test_base_trainer_fsdp_wrapping(mock_is_init, dummy_dataloader) -> None:
     """Verifies that BaseFlowTrainer wraps the model in FSDP when distributed is initialized."""
     model = nn.Linear(10, 10)
     optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
-    cfm = MagicMock()
 
     # Mock FSDP to avoid real distributed dependency errors
     with patch("torch.distributed.fsdp.FullyShardedDataParallel") as mock_fsdp:
@@ -41,10 +40,9 @@ def test_base_trainer_fsdp_wrapping(mock_is_init, dummy_dataloader) -> None:
         mock_fsdp.return_value = mock_wrapped_model
 
         trainer = BaseFlowTrainer(
-            model=model,
+            pipeline=model,
             dataloader=dummy_dataloader,
             optimizer=optimizer,
-            cfm=cfm,
         )
 
         # Ensure FSDP was called

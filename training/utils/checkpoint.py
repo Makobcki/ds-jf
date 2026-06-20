@@ -56,7 +56,7 @@ def load_checkpoint(
         model: The model or pipeline to load weights into.
         optimizer: Optimizer to restore state into.
         scheduler: Optional LR scheduler to restore.
-        steps_per_epoch: Number of steps per epoch to fast-forward legacy checkpoints.
+        steps_per_epoch: Number of steps per epoch to fast-forward raw checkpoints.
 
     Returns:
         Dictionary with 'epoch', 'global_step', 'best_loss', and optionally 'ema_state'.
@@ -77,7 +77,7 @@ def load_checkpoint(
             "ema_state": ckpt.get("ema_state"),
         }
     else:
-        # Legacy checkpoint containing only model weights
+        # Raw checkpoint containing only model weights
         model.load_state_dict(ckpt)
         match = re.search(r"epoch_(\d+)", path)
         epoch = int(match.group(1)) if match else 0

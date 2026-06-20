@@ -99,8 +99,6 @@ class ContinuousFlowMatching(nn.Module):
         # Compute Mean Squared Error (MSE) loss
         # For Rectified Flow (ut = x1 - x0), the target velocity magnitude is
         # independent of t, so uniform weighting across timesteps is correct.
-        # Min-SNR-gamma weighting is designed for DDPM-style diffusion and would
-        # create severe gradient imbalance here.
         loss = nn.functional.mse_loss(vt, ut)
         return loss
 

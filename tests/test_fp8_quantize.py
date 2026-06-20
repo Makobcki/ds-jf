@@ -251,8 +251,8 @@ def test_quantized_linear_fp8_gradient_flow() -> None:
     assert not torch.isnan(layer.weight.grad).any(), "NaN in weight gradient"
 
 
-def test_quantized_linear_legacy_nvfp4() -> None:
-    """Verifies legacy NVFP4 mode still works (backward compat)."""
+def test_quantized_linear_nvfp4() -> None:
+    """Verifies NVFP4 mode works as a fallback."""
     layer = QuantizedLinear(in_features=32, out_features=16, precision="NVFP4")
     x = torch.randn(4, 32)
     out = layer(x)
