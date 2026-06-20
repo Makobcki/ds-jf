@@ -3,163 +3,22 @@
 import argparse
 import os
 import sys
-import typing
-from typing import Any
 
 import bitsandbytes as bnb
 import torch
-import yaml
 
-from data.dataloader import DualSpaceDataLoader, DualSpaceDataset
+from data.dataloader import DualSpaceDataLoader, DualSpaceDataset, SingleBatchDataLoader
 from training.config_validation import validate_model_config, validate_training_config
 from training.logger import setup_logger
 from training.trainers.base_trainer import BaseFlowTrainer
+from training.utils.checkpoint import load_checkpoint, save_checkpoint
+from training.utils.io import load_yaml_config
 
 # Enable TF32 for faster training on Ampere+
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
 
 logger = setup_logger("cli")
-
-
-def load_yaml_config(path: str) -> dict:
-    """Loads a YAML configuration file."""
-    with open(path) as f:
-        return yaml.safe_load(f)
-
-
-def _build_pipeline(
-    model_cfg: dict,
-    train_cfg: dict,
-    compile_backbone: bool = False,
-) -> Any:
-    """Builds a DSJFPipeline from config dicts.
-
-    Args:
-        model_cfg: Parsed model configuration.
-        train_cfg: Parsed training configuration.
-        compile_backbone: Whether to torch.compile the backbone.
-
-    Returns:
-        Initialized DSJFPipeline instance.
-    """
-    from models.pipeline import DSJFPipeline
-
-    return DSJFPipeline.from_config(
-        model_config_path=None,
-        training_config_path=None,
-        compile_backbone=compile_backbone,
-        _model_cfg=model_cfg,
-        _train_cfg=train_cfg,
-    )
-
-
-def _save_checkpoint(
-    path: str,
-    model: torch.nn.Module,
-    optimizer: torch.optim.Optimizer,
-    scheduler: Any,
-    epoch: int,
-    global_step: int,
-    best_loss: float,
-    ema_state: dict | None = None,
-) -> None:
-    """Saves a full training checkpoint.
-
-    Args:
-        path: File path for the checkpoint.
-        model: The model or pipeline.
-        optimizer: Optimizer.
-        scheduler: LR scheduler (may be None).
-        epoch: Current epoch number.
-        global_step: Global training step.
-        best_loss: Best loss observed so far.
-        ema_state: Optional EMA state dict.
-    """
-    state = {
-        "model_state_dict": model.state_dict(),
-        "optimizer_state_dict": optimizer.state_dict(),
-        "epoch": epoch,
-        "global_step": global_step,
-        "best_loss": best_loss,
-    }
-    if scheduler is not None and hasattr(scheduler, "state_dict"):
-        state["scheduler_state_dict"] = scheduler.state_dict()
-    if ema_state is not None:
-        state["ema_state"] = ema_state
-    torch.save(state, path)
-
-
-def _load_checkpoint(
-    path: str,
-    model: torch.nn.Module,
-    optimizer: torch.optim.Optimizer,
-    scheduler: Any = None,
-    steps_per_epoch: int | None = None,
-) -> dict:
-    """Loads a training checkpoint.
-
-    Args:
-        path: Path to the checkpoint file.
-        model: The model or pipeline to load weights into.
-        optimizer: Optimizer to restore state into.
-        scheduler: Optional LR scheduler to restore.
-        steps_per_epoch: Number of steps per epoch to fast-forward legacy checkpoints.
-
-    Returns:
-        Dictionary with 'epoch', 'global_step', 'best_loss', and optionally 'ema_state'.
-    """
-    ckpt = torch.load(path, map_location="cpu", weights_only=False)
-
-    if "model_state_dict" in ckpt:
-        model.load_state_dict(ckpt["model_state_dict"])
-        if "optimizer_state_dict" in ckpt:
-            optimizer.load_state_dict(ckpt["optimizer_state_dict"])
-        if scheduler is not None and "scheduler_state_dict" in ckpt:
-            scheduler.load_state_dict(ckpt["scheduler_state_dict"])
-
-        return {
-            "epoch": ckpt.get("epoch", 0),
-            "global_step": ckpt.get("global_step", 0),
-            "best_loss": ckpt.get("best_loss", float("inf")),
-            "ema_state": ckpt.get("ema_state"),
-        }
-    else:
-        # Legacy checkpoint containing only model weights
-        model.load_state_dict(ckpt)
-        import re
-
-        match = re.search(r"epoch_(\d+)", path)
-        epoch = int(match.group(1)) if match else 0
-        global_step = epoch * steps_per_epoch if steps_per_epoch is not None else 0
-
-        if scheduler is not None and global_step > 0:
-            import warnings
-
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                scheduler.last_epoch = global_step - 1
-                scheduler.step()
-
-        return {
-            "epoch": epoch,
-            "global_step": global_step,
-            "best_loss": float("inf"),
-            "ema_state": None,
-        }
-
-
-class SingleBatchDataLoader:
-    def __init__(self, batch: dict, steps: int) -> None:
-        self.batch = batch
-        self.steps = steps
-
-    def __iter__(self) -> typing.Iterator[dict]:
-        for _ in range(self.steps):
-            yield self.batch
-
-    def __len__(self) -> int:
-        return self.steps
 
 
 def main() -> None:
@@ -281,7 +140,7 @@ def main() -> None:
         if args.resume and os.path.exists(args.resume):
             logger.info("Resuming from checkpoint: %s", args.resume)
             steps_per_epoch = max(1, len(dataloader)) // max(1, grad_accum)
-            ckpt_info = _load_checkpoint(
+            ckpt_info = load_checkpoint(
                 args.resume, pipeline, optimizer, scheduler, steps_per_epoch=steps_per_epoch
             )
             start_epoch = ckpt_info["epoch"]
@@ -339,7 +198,7 @@ def main() -> None:
 
             if not is_overfit:
                 checkpoint_path = os.path.join(checkpoint_dir, f"pipeline_epoch_{epoch + 1}.pt")
-                _save_checkpoint(
+                save_checkpoint(
                     checkpoint_path,
                     pipeline,
                     optimizer,
@@ -552,7 +411,7 @@ def main() -> None:
         if args.resume and os.path.exists(args.resume):
             logger.info("Resuming from checkpoint: %s", args.resume)
             steps_per_epoch = max(1, len(dataloader)) // max(1, grad_accum)
-            ckpt_info = _load_checkpoint(
+            ckpt_info = load_checkpoint(
                 args.resume, model, optimizer, scheduler, steps_per_epoch=steps_per_epoch
             )
             start_epoch = ckpt_info["epoch"]
@@ -612,7 +471,7 @@ def main() -> None:
 
             if not is_overfit:
                 checkpoint_path = os.path.join(checkpoint_dir, f"model_epoch_{epoch + 1}.pt")
-                _save_checkpoint(
+                save_checkpoint(
                     checkpoint_path,
                     model,
                     optimizer,
