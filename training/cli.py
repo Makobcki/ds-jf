@@ -285,6 +285,7 @@ def main() -> None:
             device=device,
             lr_scheduler=scheduler,
             gradient_accumulation_steps=grad_accum,
+            log_interval=train_cfg["training"].get("logging", {}).get("log_interval", 10),
             profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
             total_steps=num_training_steps // max(1, grad_accum),
         )
@@ -418,6 +419,7 @@ def main() -> None:
             mse_weight=float(dist_cfg.get("mse_weight", 1.0)),
             reward_weight=float(rt_cfg.get("reward_weight", 0.05)),
             lr_scheduler=scheduler,
+            log_interval=train_cfg["training"].get("logging", {}).get("log_interval", 10),
             teacher_steps=dist_cfg.get("teacher_steps", 50),
             profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
             total_steps=num_training_steps // max(1, grad_accum),
@@ -464,6 +466,10 @@ def main() -> None:
         num_params = sum(p.numel() for p in model.parameters())
         logger.info("Legacy Model initialized. Total parameters: %.2f M", num_params / 1e6)
 
+        if args.compile:
+            logger.info("Compiling model backbone with torch.compile...")
+            model.backbone = torch.compile(model.backbone)  # type: ignore
+
         optimizer = bnb.optim.AdamW8bit(  # type: ignore
             model.parameters(), lr=float(train_cfg["training"]["learning_rate"])
         )
@@ -502,6 +508,7 @@ def main() -> None:
             device=device,
             lr_scheduler=scheduler,
             gradient_accumulation_steps=grad_accum,
+            log_interval=train_cfg["training"].get("logging", {}).get("log_interval", 10),
             profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
             total_steps=num_training_steps // max(1, grad_accum),
         )
