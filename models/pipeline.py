@@ -68,7 +68,7 @@ class DSJFPipeline(nn.Module):
         decoder: LatentDecoder,
         cfm: ContinuousFlowMatching | None = None,
         latent_channels: int = 16,
-        latent_size: int = 64,
+        latent_size: int = 128,
         compile_backbone: bool = False,
         kv_cache_precision: str = "BF16",
     ) -> None:
@@ -146,7 +146,18 @@ class DSJFPipeline(nn.Module):
         latent_channels = 16  # Matching encoder spatial_dim default
 
         # Build components
-        encoder = UnifiedDualHeadEncoder(spatial_dim=latent_channels)
+        encoder = UnifiedDualHeadEncoder(spatial_dim=latent_channels, semantic_dim=dim)
+        import logging
+        import os
+
+        logger = logging.getLogger(__name__)
+
+        if os.path.exists("checkpoints/encoder.pt"):
+            logger.info("Loading pretrained encoder weights from checkpoints/encoder.pt")
+            try:
+                encoder.load_state_dict(torch.load("checkpoints/encoder.pt", map_location="cpu"))
+            except Exception as e:
+                logger.warning(f"Failed to load encoder: {e}")
 
         jamba_backbone = Jamba2DBackbone(
             dim=dim,
@@ -164,6 +175,12 @@ class DSJFPipeline(nn.Module):
         )
 
         decoder = LatentDecoder(spatial_dim=latent_channels)
+        if os.path.exists("checkpoints/decoder.pt"):
+            logger.info("Loading pretrained decoder weights from checkpoints/decoder.pt")
+            try:
+                decoder.load_state_dict(torch.load("checkpoints/decoder.pt", map_location="cpu"))
+            except Exception as e:
+                logger.warning(f"Failed to load decoder: {e}")
 
         # Parse CFM config if training config provided
         cfm = ContinuousFlowMatching()
@@ -318,7 +335,8 @@ class DSJFPipeline(nn.Module):
         ``v = v_uncond + cfg_scale * (v_cond - v_uncond)``.
 
         Args:
-            text_embeddings: Text conditioning of shape (B, L, D).
+            text_embeddings: Text conditioning.
+            seed: Optional seed for deterministic noise sampling.of shape (B, L, D).
                 If None, uses zero embeddings (unconditional generation).
             batch_size: Number of images to generate (used when text_embeddings is None).
             num_steps: Number of ODE solver steps (4-8 recommended).
@@ -395,6 +413,7 @@ class DSJFPipeline(nn.Module):
         self,
         images: torch.Tensor,
         text_embeddings: torch.Tensor | None = None,
+        seed: int | None = None,
     ) -> dict[str, torch.Tensor]:
         """Computes the full training loss: encoder loss + flow matching loss.
 
@@ -407,7 +426,8 @@ class DSJFPipeline(nn.Module):
 
         Args:
             images: Image tensor of shape (B, 3, H, W) in range [-1, 1].
-            text_embeddings: Text conditioning of shape (B, L, D).
+            text_embeddings: Text conditioning.
+            seed: Optional seed for deterministic noise sampling.of shape (B, L, D).
                 If None, uses zero embeddings.
 
         Returns:
@@ -438,9 +458,8 @@ class DSJFPipeline(nn.Module):
             sem_feats = None
 
         # 2. Sample noise
-        x0 = torch.randn_like(x1)
-
-        flow_loss = self.cfm.compute_loss(self.backbone, x1, x0, text_embeddings)
+        # Let CFM handle x0 sampling with the given seed
+        flow_loss = self.cfm.compute_loss(self.backbone, x1, None, text_embeddings, seed=seed)
 
         # 4. Semantic Alignment Loss (Contrastive CLIP loss)
         assert text_embeddings is not None

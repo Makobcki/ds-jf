@@ -191,6 +191,7 @@ def main() -> None:
             overfit_batch = next(iter(overfit_loader))
             trainer.dataloader = SingleBatchDataLoader(overfit_batch, overfit_steps)  # type: ignore
             trainer.total_steps = overfit_steps // max(1, grad_accum)
+            trainer.is_overfit = True
             num_epochs = 1
             start_epoch = 0
 
@@ -235,6 +236,7 @@ def main() -> None:
                     ),
                     batch_size=overfit_batch["latents"].shape[0],
                     num_steps=4,
+                    latent_size=overfit_batch["latents"].shape[-1],
                 )
                 original_latents = overfit_batch["latents"].to(device, dtype=dataset_dtype)
                 original_images = pipeline.decode(original_latents)
