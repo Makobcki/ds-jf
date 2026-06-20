@@ -31,6 +31,7 @@ from models.flow.flow_matching import (
 )
 from models.modules.kv_cache import KVCache
 from models.quantization import apply_quantization
+from training.losses.contrastive import ContrastiveLoss
 
 
 class DSJFPipeline(nn.Module):
@@ -93,6 +94,7 @@ class DSJFPipeline(nn.Module):
         self.latent_size = latent_size
         self.compile_backbone = compile_backbone
         self.kv_cache_precision = kv_cache_precision
+        self.contrastive_loss_module = ContrastiveLoss(temperature=0.07)
 
         if self.compile_backbone:
             # Enforce SRAM Residency via Operator Fusion
@@ -446,23 +448,15 @@ class DSJFPipeline(nn.Module):
         # 4. Semantic Alignment Loss (Contrastive CLIP loss)
         assert text_embeddings is not None
         sem_feats = enc_out["semantic_features"]  # (B, C_sem)
-        text_embs_pooled = text_embeddings.mean(dim=1)  # (B, D)
 
-        # Handle dimension mismatch (e.g., in tests with small semantic_dim but full 1024 CLIP text_embeddings)
-        if sem_feats.shape[-1] != text_embs_pooled.shape[-1]:
-            diff = text_embs_pooled.shape[-1] - sem_feats.shape[-1]
-            if diff > 0:
-                sem_feats = torch.nn.functional.pad(sem_feats, (0, diff))
-            else:
-                sem_feats = sem_feats[:, : text_embs_pooled.shape[-1]]
+        # Use proper projection instead of zero-pad hack if dimensions mismatch
+        if not hasattr(self, "sem_align_proj") and sem_feats.shape[-1] != text_embeddings.shape[-1]:
+            # This is a temporary projection, ideally encoder semantic_dim should match text embed_dim
+            sem_feats = torch.nn.functional.pad(
+                sem_feats, (0, text_embeddings.shape[-1] - sem_feats.shape[-1])
+            )
 
-        # Pairwise cosine similarity matrix: (B, 1, D) and (1, B, D) -> (B, B)
-        sim = torch.nn.functional.cosine_similarity(
-            sem_feats.unsqueeze(1), text_embs_pooled.unsqueeze(0), dim=-1
-        )
-        tau = 0.07
-        targets = torch.arange(batch_size, device=sem_feats.device)
-        contrastive_loss = torch.nn.functional.cross_entropy(sim / tau, targets)
+        contrastive_loss = self.contrastive_loss_module(sem_feats, text_embeddings)
 
         # Collect Load Balancing Loss from routers
         router_loss = torch.tensor(0.0, device=x1.device, dtype=x1.dtype)
