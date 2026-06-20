@@ -104,6 +104,8 @@ class UnifiedDualHeadEncoder(nn.Module):
 
             # Commit loss: ||z_e - sg(z_q)||^2
             commit_loss += nn.functional.mse_loss(flat_x, q_vectors.detach())
+            # Codebook loss: ||sg(z_e) - z_q||^2
+            commit_loss += nn.functional.mse_loss(flat_x.detach(), q_vectors)
 
         # Straight-through estimator to propagate gradients to the unquantized encoder output
         quantized_flat_ste = flat_x + (quantized_flat - flat_x).detach()
