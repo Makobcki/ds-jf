@@ -240,7 +240,7 @@ class Jamba2DBlock(nn.Module):
 
         # Inter-block SSM for global sequence and boundary crossing state transitions
         self.ssm_mixer = Mamba2DMixer(
-            dim=dim, state_dim=state_dim, scan_directions=scan_directions, ssm_version="v1"
+            dim=dim, state_dim=state_dim, scan_directions=scan_directions, ssm_version="ssd"
         )
 
         # Learned Scan Router for content-dependent dynamic scanning path routing
