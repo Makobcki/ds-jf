@@ -3,6 +3,7 @@
 import argparse
 import os
 import sys
+import typing
 from typing import Any
 
 import bitsandbytes as bnb
@@ -146,6 +147,19 @@ def _load_checkpoint(
             "best_loss": float("inf"),
             "ema_state": None,
         }
+
+
+class SingleBatchDataLoader:
+    def __init__(self, batch: dict, steps: int) -> None:
+        self.batch = batch
+        self.steps = steps
+
+    def __iter__(self) -> typing.Iterator[dict]:
+        for _ in range(self.steps):
+            yield self.batch
+
+    def __len__(self) -> int:
+        return self.steps
 
 
 def main() -> None:
@@ -294,6 +308,26 @@ def main() -> None:
         if args.resume:
             trainer.global_step = ckpt_info.get("global_step", 0)
 
+        is_overfit = train_cfg["training"].get("overfitting", {}).get("enabled", False)
+        overfit_batch = None
+        if is_overfit:
+            overfit_steps = train_cfg["training"]["overfitting"].get("steps", 100)
+            logger.info(
+                "Overfit mode enabled. Extracting 1 microbatch to train for %d steps.",
+                overfit_steps,
+            )
+            overfit_loader = DualSpaceDataLoader(
+                dataset,
+                batch_size=train_cfg["training"]["batch_size"],
+                num_workers=0,
+                shuffle=False,
+            )
+            overfit_batch = next(iter(overfit_loader))
+            trainer.dataloader = SingleBatchDataLoader(overfit_batch, overfit_steps)  # type: ignore
+            trainer.total_steps = overfit_steps // max(1, grad_accum)
+            num_epochs = 1
+            start_epoch = 0
+
         logger.info("Starting Pipeline training loop for %d epochs...", num_epochs)
         for epoch in range(start_epoch, num_epochs):
             avg_loss = trainer.train_epoch(epoch)
@@ -303,18 +337,47 @@ def main() -> None:
             if avg_loss < best_loss:
                 best_loss = avg_loss
 
-            checkpoint_path = os.path.join(checkpoint_dir, f"pipeline_epoch_{epoch + 1}.pt")
-            _save_checkpoint(
-                checkpoint_path,
-                pipeline,
-                optimizer,
-                scheduler,
-                epoch + 1,
-                trainer.global_step,
-                best_loss,
-                ema_state=ema.state_dict(),
+            if not is_overfit:
+                checkpoint_path = os.path.join(checkpoint_dir, f"pipeline_epoch_{epoch + 1}.pt")
+                _save_checkpoint(
+                    checkpoint_path,
+                    pipeline,
+                    optimizer,
+                    scheduler,
+                    epoch + 1,
+                    trainer.global_step,
+                    best_loss,
+                    ema_state=ema.state_dict(),
+                )
+                logger.info("Saved checkpoint to %s", checkpoint_path)
+
+        if is_overfit and overfit_batch is not None:
+            logger.info("Overfit mode: generating images for the microbatch...")
+            pipeline.eval()
+            with torch.no_grad():
+                generated_images = pipeline.generate(
+                    text_embeddings=overfit_batch["text_embeddings"].to(
+                        device, dtype=dataset_dtype
+                    ),
+                    batch_size=overfit_batch["latents"].shape[0],
+                    num_steps=4,
+                )
+                original_latents = overfit_batch["latents"].to(device, dtype=dataset_dtype)
+                original_images = pipeline.decode(original_latents)
+
+            import torchvision.utils as vutils
+
+            os.makedirs("overfit_output", exist_ok=True)
+            vutils.save_image(
+                original_images, "overfit_output/original.png", normalize=True, value_range=(-1, 1)
             )
-            logger.info("Saved checkpoint to %s", checkpoint_path)
+            vutils.save_image(
+                generated_images,
+                "overfit_output/generated.png",
+                normalize=True,
+                value_range=(-1, 1),
+            )
+            logger.info("Saved overfit images to overfit_output/")
 
     elif args.mode == "distillation":
         logger.info("Building Jamba-2D model backbones for distillation...")
@@ -519,6 +582,26 @@ def main() -> None:
         if args.resume and os.path.exists(args.resume):
             trainer.global_step = ckpt_info.get("global_step", 0)
 
+        is_overfit = train_cfg["training"].get("overfitting", {}).get("enabled", False)
+        overfit_batch = None
+        if is_overfit:
+            overfit_steps = train_cfg["training"]["overfitting"].get("steps", 100)
+            logger.info(
+                "Overfit mode enabled. Extracting 1 microbatch to train for %d steps.",
+                overfit_steps,
+            )
+            overfit_loader = DualSpaceDataLoader(
+                dataset,
+                batch_size=train_cfg["training"]["batch_size"],
+                num_workers=0,
+                shuffle=False,
+            )
+            overfit_batch = next(iter(overfit_loader))
+            trainer.dataloader = SingleBatchDataLoader(overfit_batch, overfit_steps)  # type: ignore
+            trainer.total_steps = overfit_steps // max(1, grad_accum)
+            num_epochs = 1
+            start_epoch = 0
+
         logger.info("Starting Base Flow Matching training loop for %d epochs...", num_epochs)
         for epoch in range(start_epoch, num_epochs):
             avg_loss = trainer.train_epoch(epoch)
@@ -527,17 +610,53 @@ def main() -> None:
             if avg_loss < best_loss:
                 best_loss = avg_loss
 
-            checkpoint_path = os.path.join(checkpoint_dir, f"model_epoch_{epoch + 1}.pt")
-            _save_checkpoint(
-                checkpoint_path,
-                model,
-                optimizer,
-                scheduler,
-                epoch + 1,
-                trainer.global_step,
-                best_loss,
+            if not is_overfit:
+                checkpoint_path = os.path.join(checkpoint_dir, f"model_epoch_{epoch + 1}.pt")
+                _save_checkpoint(
+                    checkpoint_path,
+                    model,
+                    optimizer,
+                    scheduler,
+                    epoch + 1,
+                    trainer.global_step,
+                    best_loss,
+                )
+                logger.info("Saved checkpoint to %s", checkpoint_path)
+
+        if is_overfit and overfit_batch is not None:
+            logger.info("Overfit mode: generating images for the microbatch...")
+            model.eval()
+            from models.backbones.decoder import LatentDecoder
+            from models.flow.flow_matching import HeunODESolver
+
+            decoder = LatentDecoder(spatial_dim=16)
+            decoder_path = "checkpoints/decoder.pt"
+            if os.path.exists(decoder_path):
+                decoder.load_state_dict(torch.load(decoder_path, map_location=device))
+            decoder = decoder.to(device=device, dtype=dataset_dtype)
+            decoder.eval()
+
+            solver = HeunODESolver(steps=4)
+            z0 = torch.randn_like(overfit_batch["latents"]).to(device, dtype=dataset_dtype)
+            cond = overfit_batch["text_embeddings"].to(device, dtype=dataset_dtype)
+            with torch.no_grad():
+                z_final = solver.solve(model, z0, cond=cond)
+                generated_images = decoder(z_final)
+                original_images = decoder(overfit_batch["latents"].to(device, dtype=dataset_dtype))
+
+            import torchvision.utils as vutils
+
+            os.makedirs("overfit_output", exist_ok=True)
+            vutils.save_image(
+                original_images, "overfit_output/original.png", normalize=True, value_range=(-1, 1)
             )
-            logger.info("Saved checkpoint to %s", checkpoint_path)
+            vutils.save_image(
+                generated_images,
+                "overfit_output/generated.png",
+                normalize=True,
+                value_range=(-1, 1),
+            )
+            logger.info("Saved overfit images to overfit_output/")
 
     logger.info("Training finished successfully.")
     sys.exit(0)

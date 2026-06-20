@@ -172,6 +172,18 @@ def validate_training_config(cfg: dict[str, Any]) -> None:
     if not isinstance(training["grad_clip"], (int, float)) or training["grad_clip"] <= 0:
         raise ValidationError("'training.grad_clip' must be a positive number.")
 
+    # Overfitting (Optional)
+    if "overfitting" in training:
+        overfitting = training["overfitting"]
+        if not isinstance(overfitting, dict):
+            raise ValidationError("'training.overfitting' must be a dictionary.")
+        if "enabled" in overfitting and not isinstance(overfitting["enabled"], bool):
+            raise ValidationError("'training.overfitting.enabled' must be a boolean.")
+        if "steps" in overfitting and (
+            not isinstance(overfitting["steps"], int) or overfitting["steps"] <= 0
+        ):
+            raise ValidationError("'training.overfitting.steps' must be a positive integer.")
+
     # Flow Matching
     if "flow_matching" not in training:
         raise ValidationError("Training config missing 'training.flow_matching' section.")
