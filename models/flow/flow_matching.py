@@ -16,20 +16,16 @@ logger = logging.getLogger(__name__)
 class ContinuousFlowMatching(nn.Module):
     """Continuous Flow Matching module for training and sampling vector fields."""
 
-    def __init__(
-        self, sigma_min: float = 1e-4, time_sampling: str = "uniform", gamma: float = 5.0
-    ) -> None:
+    def __init__(self, sigma_min: float = 1e-4, time_sampling: str = "uniform") -> None:
         """Initializes the CFM module.
 
         Args:
             sigma_min: Small noise factor added to interpolation path.
             time_sampling: 'uniform' or 'logit-normal'.
-            gamma: Maximum weight for Min-SNR-gamma weighting.
         """
         super().__init__()
         self.sigma_min = sigma_min
         self.time_sampling = time_sampling
-        self.gamma = gamma
 
     def compute_loss(
         self,
@@ -147,7 +143,7 @@ class EulerODESolver:
             t_seq = t_seq.flip(0)
 
         for i in range(self.steps):
-            logger.info(f"Step [{i + 1}/{self.steps}] (NFE: {i + 1})")
+            logger.debug(f"Step [{i + 1}/{self.steps}] (NFE: {i + 1})")
             t = t_seq[i]
             t_tensor = t.expand(x0.shape[0]).contiguous()
 
@@ -215,7 +211,7 @@ class HeunODESolver:
                 t_seq = t_seq.flip(0)
 
             for i in range(self.steps):
-                logger.info(f"Step [{i + 1}/{self.steps}] (NFE: {(i + 1) * 2})")
+                logger.debug(f"Step [{i + 1}/{self.steps}] (NFE: {(i + 1) * 2})")
                 t_curr = t_seq[i]
                 t_next = t_seq[i + 1]
 
