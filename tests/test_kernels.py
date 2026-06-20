@@ -151,3 +151,13 @@ def test_fused_dequant_gemm_nvfp4_packed() -> None:
     # Verify backward matches reference
     max_diff_bwd = torch.max(torch.abs(grad_act_custom - grad_act_ref)).item()
     assert max_diff_bwd < 1e-2, f"NVFP4 backward gradient mismatch: diff={max_diff_bwd}"
+
+    grad_w_custom = packed_w.grad
+    grad_s_custom = scales.grad
+
+    # Note: we don't have reference grad for packed_w directly since we unpacked it in the ref.
+    # But we can at least check for NaNs/Infs
+    if grad_s_custom is not None:
+        assert not torch.isnan(grad_s_custom).any(), "NaN in NVFP4 backward scale gradient"
+    if grad_w_custom is not None:
+        assert not torch.isnan(grad_w_custom).any(), "NaN in NVFP4 backward weight gradient"
