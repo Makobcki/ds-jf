@@ -3,9 +3,9 @@ model:
     compression_ratio: 8
     head_dim: 64
     linear_attention: true
-    num_heads: 4
+    num_heads: 16
   block_size: 4
-  dimension: 256
+  dimension: 1024
   name: ds-jf-hybrid
   num_layers: 4
   quantization:

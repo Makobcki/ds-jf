@@ -252,7 +252,8 @@ def main() -> None:
         from training.optim.scheduler import get_lr_scheduler
 
         num_training_steps = num_epochs * max(1, len(dataloader))
-        num_warmup_steps = max(1, num_training_steps // 10)
+        warmup_pct = float(train_cfg["training"].get("warmup_percentage", 0.1))
+        num_warmup_steps = max(1, int(num_training_steps * warmup_pct))
         scheduler = get_lr_scheduler(optimizer, num_warmup_steps, num_training_steps)
 
         # EMA
@@ -374,7 +375,8 @@ def main() -> None:
         from training.optim.scheduler import get_lr_scheduler
 
         num_training_steps = num_epochs * max(1, len(dataloader))
-        num_warmup_steps = max(1, num_training_steps // 10)
+        warmup_pct = float(train_cfg["training"].get("warmup_percentage", 0.1))
+        num_warmup_steps = max(1, int(num_training_steps * warmup_pct))
         scheduler = get_lr_scheduler(optimizer, num_warmup_steps, num_training_steps)
 
         num_steps = train_cfg["training"]["distillation"].get("num_steps", 4)
@@ -477,7 +479,8 @@ def main() -> None:
         from training.optim.scheduler import get_lr_scheduler
 
         num_training_steps = num_epochs * max(1, len(dataloader))
-        num_warmup_steps = max(1, num_training_steps // 10)
+        warmup_pct = float(train_cfg["training"].get("warmup_percentage", 0.1))
+        num_warmup_steps = max(1, int(num_training_steps * warmup_pct))
         scheduler = get_lr_scheduler(optimizer, num_warmup_steps, num_training_steps)
 
         # Resume if path specified and exists

@@ -1,11 +1,12 @@
 training:
   learning_rate: 2.0e-4
+  warmup_percentage: 0.1
   batch_size: 4
   num_workers: 8
   num_epochs: 8
   precision: "bf16"
   grad_clip: 1.0
-  gradient_accumulation_steps: 4
+  gradient_accumulation_steps: 128
 
   logging:
     log_interval: 2

@@ -150,9 +150,20 @@ def validate_training_config(cfg: dict[str, Any]) -> None:
     if not isinstance(training["learning_rate"], (int, float)) or training["learning_rate"] <= 0:
         raise ValidationError("'training.learning_rate' must be a positive number.")
 
+    if "warmup_percentage" in training and (
+        not isinstance(training["warmup_percentage"], (float, int))
+        or not (0 <= training["warmup_percentage"] <= 1)
+    ):
+        raise ValidationError("'training.warmup_percentage' must be a number between 0 and 1.")
+
     for field in ["batch_size", "num_epochs"]:
         if not isinstance(training[field], int) or training[field] <= 0:
             raise ValidationError(f"'training.{field}' must be a positive integer.")
+
+    if "num_workers" in training and (
+        not isinstance(training["num_workers"], int) or training["num_workers"] < 0
+    ):
+        raise ValidationError("'training.num_workers' must be a non-negative integer.")
 
     valid_precisions = {"bf16", "fp16", "fp32"}
     if training["precision"] not in valid_precisions:
