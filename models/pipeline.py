@@ -367,18 +367,8 @@ class DSJFPipeline(nn.Module):
         # and accumulating it across ODE steps breaks sequence lengths.
 
         if cfg_scale > 1.0:
-            # CFG/Autoguidance: create unconditional baseline using degraded conditioning
-            # Drop out 50% of text tokens without scaling to maintain embedding norm distribution
-            drop_mask = (
-                torch.rand(
-                    text_embeddings.shape[:2] + (1,),
-                    device=device,
-                    dtype=dtype,
-                    generator=generator,
-                )
-                > 0.5
-            ).to(dtype)
-            uncond_embeddings = text_embeddings * drop_mask
+            # CFG: create unconditional baseline using zeroed conditioning
+            uncond_embeddings = torch.zeros_like(text_embeddings)
 
             def cfg_backbone(
                 z: torch.Tensor, t: torch.Tensor, cond: torch.Tensor, **kwargs: Any
