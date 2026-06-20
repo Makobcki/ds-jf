@@ -1,6 +1,6 @@
 model:
   name: "ds-jf-hybrid"
-  dimension: 384
+  dimension: 512
   num_layers: 8
   block_size: 4  # Block segment 16x16 = 256 tokens
 
@@ -11,7 +11,7 @@ model:
     scan_directions: 4  # Horizontal, Vertical, Diagonal, Anti-diagonal
 
   attention:
-    num_heads: 6
+    num_heads: 8
     head_dim: 64
     linear_attention: true
     compression_ratio: 8
@@ -26,8 +26,10 @@ model:
     activation_precision: "MXFP8"
     kv_cache_precision: "MXFP8"
     whitelist_layers:
-      - "embedding"
-      - "norm"
-      - "time_projection"
+      - "time_embed"
+      - "input_proj"
+      - "output_proj"
+      - "semantic_proj"
+      - "text_proj"
       - "first_denoise"
       - "last_denoise"
