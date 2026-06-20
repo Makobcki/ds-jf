@@ -35,7 +35,11 @@ def main() -> None:
         "--text_cache", type=str, default="data/cache/text", help="Text cache file path"
     )
     parser.add_argument(
-        "--mode", type=str, default="base", choices=["base", "distillation"], help="Training mode"
+        "--mode",
+        type=str,
+        default="base",
+        choices=["base", "distillation", "overfit"],
+        help="Training mode",
     )
     parser.add_argument(
         "--use_pipeline",
@@ -167,7 +171,9 @@ def main() -> None:
         if args.resume:
             trainer.global_step = ckpt_info.get("global_step", 0)
 
-        is_overfit = train_cfg["training"].get("overfitting", {}).get("enabled", False)
+        is_overfit = train_cfg["training"].get("overfitting", {}).get("enabled", False) or (
+            args.mode == "overfit"
+        )
         overfit_batch = None
         if is_overfit:
             overfit_steps = train_cfg["training"]["overfitting"].get("steps", 100)
@@ -441,7 +447,9 @@ def main() -> None:
         if args.resume and os.path.exists(args.resume):
             trainer.global_step = ckpt_info.get("global_step", 0)
 
-        is_overfit = train_cfg["training"].get("overfitting", {}).get("enabled", False)
+        is_overfit = train_cfg["training"].get("overfitting", {}).get("enabled", False) or (
+            args.mode == "overfit"
+        )
         overfit_batch = None
         if is_overfit:
             overfit_steps = train_cfg["training"]["overfitting"].get("steps", 100)
