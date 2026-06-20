@@ -31,8 +31,9 @@ class ContinuousFlowMatching(nn.Module):
         self,
         model: typing.Any,
         x1: torch.Tensor,
-        x0: torch.Tensor,
+        x0: torch.Tensor | None = None,
         cond: torch.Tensor | None = None,
+        seed: int | None = None,
         **kwargs: Any,
     ) -> torch.Tensor:
         """Computes the Flow Matching loss.
@@ -40,14 +41,23 @@ class ContinuousFlowMatching(nn.Module):
         Args:
             model: Neural network model that predicts vt(xt).
             x1: Target data tensor (real image latents) of shape (B, C, H, W).
-            x0: Noise tensor of shape (B, C, H, W).
+            x0: Noise tensor of shape (B, C, H, W). Sampled internally if None.
             cond: Conditioning tensor of shape (B, ...).
+            seed: Seed for deterministic sampling in overfit tests.
             kwargs: Additional arguments passed to the model.
 
         Returns:
             Mean squared error loss.
         """
         batch_size = x1.shape[0]
+
+        generator = None
+        if seed is not None:
+            generator = torch.Generator(device=x1.device)
+            generator.manual_seed(seed)
+
+        if x0 is None:
+            x0 = torch.randn(x1.shape, device=x1.device, dtype=x1.dtype, generator=generator)
 
         # --- Minibatch Optimal Transport (OT-CFM) ---
         # Connect x0 and x1 with minimal distance (cost) to straighten generation paths
@@ -75,11 +85,11 @@ class ContinuousFlowMatching(nn.Module):
         # Sample random times t
         if self.time_sampling == "logit-normal":
             # Logit-Normal sampling (m=0, std=1.0) to focus on mid-timesteps
-            u = torch.rand(batch_size, device=x1.device, dtype=x1.dtype)
-            t = torch.sigmoid(torch.randn_like(u))
+            randn_t = torch.randn(batch_size, device=x1.device, dtype=x1.dtype, generator=generator)
+            t = torch.sigmoid(randn_t)
         else:
             # Uniform sampling
-            t = torch.rand(batch_size, device=x1.device, dtype=x1.dtype)
+            t = torch.rand(batch_size, device=x1.device, dtype=x1.dtype, generator=generator)
 
         # Warp t for broadcasting to match x1 dimensions
         t_broadcast = t.view(batch_size, *([1] * (x1.ndim - 1)))
@@ -87,7 +97,7 @@ class ContinuousFlowMatching(nn.Module):
         # Compute straight-line interpolation path xt (Rectified Flow)
         # mathematically aligned with target velocity u_t = x1 - x0
         # Add sigma_min noise for trajectory regularization
-        noise = torch.randn_like(x0)
+        noise = torch.randn(x0.shape, device=x1.device, dtype=x1.dtype, generator=generator)
         xt = t_broadcast * x1 + (1 - t_broadcast) * x0 + self.sigma_min * noise
 
         # Ground truth target velocity: u_t(x1, x0) = x1 - x0

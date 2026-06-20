@@ -18,6 +18,7 @@ def test_cfm_applies_sigma_min(monkeypatch):
 
     # Mock t to be exactly 0.5 for all
     def mock_rand(*args, **kwargs):
+        kwargs.pop("generator", None)
         return torch.full(args, 0.5, **kwargs)
 
     monkeypatch.setattr(torch, "rand", mock_rand)

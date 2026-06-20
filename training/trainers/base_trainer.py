@@ -61,6 +61,7 @@ class BaseFlowTrainer:
         self.log_interval = log_interval
         self.global_step = 0
         self.total_steps = total_steps
+        self.is_overfit = False
         self._ema_step_time = None
         self._ema_loss: float | None = None
         self.profiler_cfg = profiler_cfg or {}
@@ -160,7 +161,8 @@ class BaseFlowTrainer:
 
         x = images_or_latents.to(self.device, dtype=model_dtype, non_blocking=True)
         cond = batch["text_embeddings"].to(self.device, dtype=model_dtype, non_blocking=True)
-        return self.pipeline.compute_loss(x, cond)
+        seed = 42 if getattr(self, "is_overfit", False) else None
+        return self.pipeline.compute_loss(x, cond, seed=seed)
 
     def train_epoch(self, epoch: int = 0) -> float:
         """Trains the model for one epoch.
