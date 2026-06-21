@@ -145,19 +145,39 @@ class DSJFPipeline(nn.Module):
         # Latent channels from quantization config or default
         latent_channels = 16  # Matching encoder spatial_dim default
 
-        # Build components
-        encoder = UnifiedDualHeadEncoder(spatial_dim=latent_channels, semantic_dim=dim)
         import logging
         import os
 
         logger = logging.getLogger(__name__)
 
+        encoder_semantic_dim = dim
+        encoder_state_dict = None
         if os.path.exists("checkpoints/encoder.pt"):
+            try:
+                # Use weights_only=False because of some potential backward compatibility issues,
+                # but standard practice is weights_only=True.
+                encoder_state_dict = torch.load("checkpoints/encoder.pt", map_location="cpu")
+                if "semantic_proj.weight" in encoder_state_dict:
+                    encoder_semantic_dim = encoder_state_dict["semantic_proj.weight"].shape[0]
+            except Exception as e:
+                logger.warning(f"Failed to read encoder checkpoint for semantic_dim: {e}")
+
+        # Build components
+        encoder = UnifiedDualHeadEncoder(
+            spatial_dim=latent_channels, semantic_dim=encoder_semantic_dim
+        )
+
+        if encoder_state_dict is not None:
             logger.info("Loading pretrained encoder weights from checkpoints/encoder.pt")
             try:
-                encoder.load_state_dict(torch.load("checkpoints/encoder.pt", map_location="cpu"))
+                encoder.load_state_dict(encoder_state_dict)
             except Exception as e:
                 logger.warning(f"Failed to load encoder: {e}")
+
+        # Parse regularization config
+        reg_cfg = m.get("regularization", {})
+        drop_path_rate = reg_cfg.get("drop_path_rate", 0.0)
+        drop_path_mode = reg_cfg.get("drop_path_mode", "none")
 
         jamba_backbone = Jamba2DBackbone(
             dim=dim,
@@ -167,6 +187,8 @@ class DSJFPipeline(nn.Module):
             state_dim=state_dim,
             block_size=block_size,
             scan_directions=scan_directions,
+            drop_path_rate=drop_path_rate,
+            drop_path_mode=drop_path_mode,
         )
         backbone = DualSpaceJambaFlow(
             backbone=jamba_backbone,
