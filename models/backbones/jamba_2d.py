@@ -372,125 +372,152 @@ class Jamba2DBlock(nn.Module):
             grid_dim = int(seq_len**0.5)
             h = w = grid_dim
 
-        # 1. Normalization parameters using AdaLN-Zero
-        # and 2. Local Dense Attention within blocks
-        qkv, chunks = fused_adaln_proj(
-            x,
-            cond_emb,
-            self.adaln.cond_proj,
-            self.local_attn.in_proj.weight,
-            self.local_attn.in_proj.bias,
-        )
-        scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = chunks
+        from models.modules.droppath import apply_droppath
 
-        # Segment into blocks with optional shift
-        blocks, h_padded, w_padded = self._block_segment(qkv, h, w)
-        coords_blocks, _, _ = self._block_segment(coords, h, w)
+        drop_prob = self.drop_path_rate if self.training else 0.0
 
-        attn_mask = None
-        if self.shift_size > 0:
-            # Generate or load cached Swin attention mask
-            if (h_padded, w_padded) not in self._attn_masks:
-                img_mask = torch.zeros((1, h_padded, w_padded, 1), device=x.device)
-                h_slices = (
-                    slice(0, -self.block_size),
-                    slice(-self.block_size, -self.shift_size),
-                    slice(-self.shift_size, None),
-                )
-                w_slices = (
-                    slice(0, -self.block_size),
-                    slice(-self.block_size, -self.shift_size),
-                    slice(-self.shift_size, None),
-                )
-                cnt = 0
-                for h_s in h_slices:
-                    for w_s in w_slices:
-                        img_mask[:, h_s, w_s, :] = cnt
-                        cnt += 1
+        # 1. Normalization parameters using AdaLN-Zero and Local Dense Attention
+        def local_attn_fn(
+            x_in: torch.Tensor, cond_emb_in: torch.Tensor | None, coords_in: torch.Tensor
+        ) -> torch.Tensor:
+            qkv, chunks = fused_adaln_proj(
+                x_in,
+                cond_emb_in,
+                self.adaln.cond_proj,
+                self.local_attn.in_proj.weight,
+                self.local_attn.in_proj.bias,
+            )
+            scale_a, shift_a, gate_a, _, _, _, _, _, _ = chunks
+            blocks, h_padded, w_padded = self._block_segment(qkv, h, w)
+            coords_blocks, _, _ = self._block_segment(coords_in, h, w)
 
-                # To segment the mask, we must temporarily set self.shift_size = 0 for the mask segmenting itself!
-                # Wait, the mask is generated ON the padded grid (which is already padded), and then shifted?
-                # Actually, in Swin, the mask is created on the padded grid, then we shift the mask, then block segment!
-                # Let's just create the mask, pad it, shift it, and then block segment!
-                # Since h_padded, w_padded are already the size AFTER padding...
-
-                # We can just apply the same roll and block segment logic!
-                img_mask = torch.roll(
-                    img_mask, shifts=(-self.shift_size, -self.shift_size), dims=(1, 2)
-                )
-
-                # Segment mask
-                mask_windows = (
-                    img_mask.view(
-                        1,
-                        h_padded // self.block_size,
-                        self.block_size,
-                        w_padded // self.block_size,
-                        self.block_size,
-                        1,
+            attn_mask = None
+            if self.shift_size > 0:
+                key = (h_padded, w_padded)
+                if key not in self._attn_masks:
+                    img_mask = torch.zeros((1, h_padded, w_padded, 1), device=x_in.device)
+                    h_slices = (
+                        slice(0, -self.block_size),
+                        slice(-self.block_size, -self.shift_size),
+                        slice(-self.shift_size, None),
                     )
-                    .permute(0, 1, 3, 2, 4, 5)
-                    .contiguous()
-                    .view(-1, self.block_size * self.block_size)
-                )
+                    w_slices = (
+                        slice(0, -self.block_size),
+                        slice(-self.block_size, -self.shift_size),
+                        slice(-self.shift_size, None),
+                    )
+                    cnt = 0
+                    for h_s in h_slices:
+                        for w_s in w_slices:
+                            img_mask[:, h_s, w_s, :] = cnt
+                            cnt += 1
+                    img_mask = torch.roll(
+                        img_mask, shifts=(-self.shift_size, -self.shift_size), dims=(1, 2)
+                    )
+                    mask_windows = (
+                        img_mask.view(
+                            1,
+                            h_padded // self.block_size,
+                            self.block_size,
+                            w_padded // self.block_size,
+                            self.block_size,
+                            1,
+                        )
+                        .permute(0, 1, 3, 2, 4, 5)
+                        .contiguous()
+                        .view(-1, self.block_size * self.block_size)
+                    )
+                    diff = mask_windows.unsqueeze(1) - mask_windows.unsqueeze(2)
+                    mask = (
+                        diff.masked_fill(diff != 0, float("-inf"))
+                        .masked_fill(diff == 0, 0.0)
+                        .to(dtype=x_in.dtype)
+                    )
+                    self._attn_masks[key] = mask.unsqueeze(1)
+                attn_mask = self._attn_masks[key].repeat(x_in.shape[0], 1, 1, 1)
 
-                diff = mask_windows.unsqueeze(1) - mask_windows.unsqueeze(2)
-                mask = (
-                    diff.masked_fill(diff != 0, float("-inf"))
-                    .masked_fill(diff == 0, 0.0)
-                    .to(dtype=x.dtype)
-                )
-                mask = mask.unsqueeze(1)  # (Num_Blocks, 1, N, N)
+            blocks_attn = self.local_attn(
+                blocks,
+                coords=coords_blocks,
+                kv_cache=kv_cache,
+                pre_projected=True,
+                attn_mask=attn_mask,
+                grid_dim=(h, w),
+            )
+            assembled_attn = self._block_assemble(
+                blocks_attn, x_in.shape[0], h_padded, w_padded, h, w
+            )
+            return gate_a * assembled_attn
 
-                self._attn_masks[(h_padded, w_padded)] = mask
-            attn_mask = self._attn_masks[(h_padded, w_padded)].repeat(batch_size, 1, 1, 1)
-
-        # Execute self-attention inside blocks
-        blocks_attn = self.local_attn(
-            blocks,
-            coords=coords_blocks,
-            kv_cache=kv_cache,
-            pre_projected=True,
-            attn_mask=attn_mask,
-            grid_dim=(h, w),
-        )
-        # Reassemble to full sequence
-        assembled_attn = self._block_assemble(blocks_attn, batch_size, h_padded, w_padded, h, w)
-        # Gate and add residual
-        x = x + gate_a * assembled_attn
-
-        # Cross Attention
-        if text_cond is not None:
-            x_norm = torch.nn.functional.layer_norm(x, (x.shape[-1],))
-            x_cross_mod = x_norm * (1 + scale_c) + shift_c
-            cross_out = self.cross_attn(x_cross_mod, text_cond)
-            x = x + gate_c * cross_out
-
-        # 3. Inter-block SSM scanning
-        # Use custom fused kernel to perform normalization and weight modulation for SSM
-        from kernels.fused_ops import fused_adaln_zero_mamba_first_layer
-
-        # The fused kernel expects parameters to have the same sequence length as x
-        scale_s_exp = scale_s.expand(batch_size, seq_len, dim).contiguous()
-        shift_s_exp = shift_s.expand(batch_size, seq_len, dim).contiguous()
-
-        x_ssm_in = typing.cast(
-            typing.Callable[..., torch.Tensor], fused_adaln_zero_mamba_first_layer
-        )(
+        x = apply_droppath(
             x,
-            scale_s_exp,
-            shift_s_exp,
-            None,
+            drop_prob,
+            self.drop_path_mode,
+            local_attn_fn,
+            batch_kwargs={"cond_emb_in": cond_emb, "coords_in": coords},
+            static_kwargs={},
         )
-        # SSM mixer expects (B, C, H, W)
-        x_ssm_grid = x_ssm_in.view(batch_size, h, w, dim).permute(0, 3, 1, 2).contiguous()
-        # Compute dynamic routing weights based on content semantics
-        routing_weights = self.router(x_ssm_grid)
-        ssm_out_grid = self.ssm_mixer(x_ssm_grid, routing_weights=routing_weights)  # (B, C, H, W)
-        ssm_out = ssm_out_grid.permute(0, 2, 3, 1).contiguous().view(batch_size, h * w, dim)
 
-        # Gate and add residual
-        x = x + gate_s * ssm_out
+        # 2. Cross Attention
+        if text_cond is not None:
+
+            def cross_attn_fn(
+                x_in: torch.Tensor, cond_emb_in: torch.Tensor | None, text_cond_in: torch.Tensor
+            ) -> torch.Tensor:
+                if cond_emb_in is not None:
+                    params = self.adaln.cond_proj(cond_emb_in).unsqueeze(1)
+                else:
+                    params = torch.zeros(
+                        x_in.shape[0], 1, 9 * self.dim, device=x_in.device, dtype=x_in.dtype
+                    )
+                _, _, _, scale_c, shift_c, gate_c, _, _, _ = params.chunk(9, dim=-1)
+                x_norm = torch.nn.functional.layer_norm(x_in, (x_in.shape[-1],))
+                x_cross_mod = x_norm * (1 + scale_c) + shift_c
+                cross_out = self.cross_attn(x_cross_mod, text_cond_in)
+                return gate_c * cross_out
+
+            x = apply_droppath(
+                x,
+                drop_prob,
+                self.drop_path_mode,
+                cross_attn_fn,
+                batch_kwargs={"cond_emb_in": cond_emb, "text_cond_in": text_cond},
+                static_kwargs={},
+            )
+
+        # 3. Inter-block SSM
+        def ssm_fn(x_in: torch.Tensor, cond_emb_in: torch.Tensor | None) -> torch.Tensor:
+            if cond_emb_in is not None:
+                params = self.adaln.cond_proj(cond_emb_in).unsqueeze(1)
+            else:
+                params = torch.zeros(
+                    x_in.shape[0], 1, 9 * self.dim, device=x_in.device, dtype=x_in.dtype
+                )
+            _, _, _, _, _, _, scale_s, shift_s, gate_s = params.chunk(9, dim=-1)
+            scale_s_exp = scale_s.expand(x_in.shape[0], seq_len, dim).contiguous()
+            shift_s_exp = shift_s.expand(x_in.shape[0], seq_len, dim).contiguous()
+
+            import typing
+
+            from kernels.fused_ops import fused_adaln_zero_mamba_first_layer
+
+            x_ssm_in = typing.cast(
+                typing.Callable[..., torch.Tensor], fused_adaln_zero_mamba_first_layer
+            )(x_in, scale_s_exp, shift_s_exp, None)
+            x_ssm_grid = x_ssm_in.view(x_in.shape[0], h, w, dim).permute(0, 3, 1, 2).contiguous()
+            routing_weights = self.router(x_ssm_grid)
+            ssm_out_grid = self.ssm_mixer(x_ssm_grid, routing_weights=routing_weights)
+            ssm_out = ssm_out_grid.permute(0, 2, 3, 1).contiguous().view(x_in.shape[0], h * w, dim)
+            return gate_s * ssm_out
+
+        x = apply_droppath(
+            x,
+            drop_prob,
+            self.drop_path_mode,
+            ssm_fn,
+            batch_kwargs={"cond_emb_in": cond_emb},
+            static_kwargs={},
+        )
 
         return x
 

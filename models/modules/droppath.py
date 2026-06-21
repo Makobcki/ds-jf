@@ -13,23 +13,19 @@ def apply_droppath(
 ) -> torch.Tensor:
     """Applies DropPath (Stochastic Depth) to a residual function: x + fn(x)."""
     if drop_prob == 0.0 or not x.requires_grad:
-        return x + fn(
-            x, **{k: v for k, v in batch_kwargs.items() if v is not None}, **static_kwargs
-        )
+        return x + fn(x, **batch_kwargs, **static_kwargs)
 
     if mode == "layer":
         if torch.rand(1).item() < drop_prob:
             return x
-        return x + fn(
-            x, **{k: v for k, v in batch_kwargs.items() if v is not None}, **static_kwargs
-        )
+        return x + fn(x, **batch_kwargs, **static_kwargs)
 
     keep_prob = 1.0 - drop_prob
     batch_size = x.shape[0]
 
     if mode == "standard":
         mask = torch.rand(batch_size, 1, 1, device=x.device, dtype=x.dtype) >= drop_prob
-        out = fn(x, **{k: v for k, v in batch_kwargs.items() if v is not None}, **static_kwargs)
+        out = fn(x, **batch_kwargs, **static_kwargs)
         return x + (out * mask) / keep_prob
 
     if mode == "packing":
@@ -37,15 +33,15 @@ def apply_droppath(
         if not mask.any():
             return x
         if mask.all():
-            return x + fn(
-                x, **{k: v for k, v in batch_kwargs.items() if v is not None}, **static_kwargs
-            )
+            return x + fn(x, **batch_kwargs, **static_kwargs)
 
         x_active = x[mask]
         active_kwargs = {}
         for k, v in batch_kwargs.items():
             if v is not None:
                 active_kwargs[k] = v[mask]
+            else:
+                active_kwargs[k] = None
 
         out_active = fn(x_active, **active_kwargs, **static_kwargs)
 
