@@ -241,8 +241,8 @@ class _FP8LinearFunction(torch.autograd.Function):
         out_dtype: torch.dtype,
     ) -> torch.Tensor:
         # Quantize to FP8 for forward GEMM
-        x_fp8, scale_x = quantize_to_fp8(x.float())
-        w_fp8, scale_w = quantize_to_fp8(weight.float())
+        x_fp8, scale_x = quantize_to_fp8(x)
+        w_fp8, scale_w = quantize_to_fp8(weight)
 
         # FP8 GEMM (hardware-accelerated on Ada/Blackwell, BF16 fallback otherwise)
         out = fp8_gemm(x_fp8, w_fp8, scale_x, scale_w, out_dtype=out_dtype)
@@ -309,11 +309,11 @@ def dynamic_fp8_linear(
 
     if training and (x_flat.requires_grad or weight.requires_grad):
         # QAT path: forward=FP8 GEMM, backward=full-precision matmul (STE)
-        out = _FP8LinearFunction.apply(x_flat.float(), weight.float(), bias, out_dtype)
+        out = _FP8LinearFunction.apply(x_flat, weight, bias, out_dtype)
     else:
         # Inference path: pure FP8 quantization + GEMM, no autograd
-        x_fp8, scale_x = quantize_to_fp8(x_flat.float())
-        w_fp8, scale_w = quantize_to_fp8(weight.float())
+        x_fp8, scale_x = quantize_to_fp8(x_flat)
+        w_fp8, scale_w = quantize_to_fp8(weight)
         out = fp8_gemm(x_fp8, w_fp8, scale_x, scale_w, out_dtype=out_dtype)
         if bias is not None:
             out = out + bias.to(out_dtype)
