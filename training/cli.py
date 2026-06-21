@@ -230,6 +230,7 @@ def main() -> None:
             logger.info("Overfit mode: generating images for the microbatch...")
             pipeline.eval()
             with torch.no_grad():
+                g = torch.Generator(device=device).manual_seed(42)
                 generated_images = pipeline.generate(
                     text_embeddings=overfit_batch["text_embeddings"].to(
                         device, dtype=dataset_dtype
@@ -237,6 +238,7 @@ def main() -> None:
                     batch_size=overfit_batch["latents"].shape[0],
                     num_steps=4,
                     latent_size=overfit_batch["latents"].shape[-1],
+                    generator=g,
                 )
                 original_latents = overfit_batch["latents"].to(device, dtype=dataset_dtype)
                 original_images = pipeline.decode(original_latents)
