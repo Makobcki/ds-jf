@@ -85,11 +85,11 @@ class ContinuousFlowMatching(nn.Module):
         # Sample random times t
         if self.time_sampling == "logit-normal":
             # Logit-Normal sampling (m=0, std=1.0) to focus on mid-timesteps
-            randn_t = torch.randn(batch_size, device=x1.device, dtype=x1.dtype, generator=generator)
+            randn_t = torch.randn(batch_size, device=x1.device, dtype=x1.dtype)
             t = torch.sigmoid(randn_t)
         else:
             # Uniform sampling
-            t = torch.rand(batch_size, device=x1.device, dtype=x1.dtype, generator=generator)
+            t = torch.rand(batch_size, device=x1.device, dtype=x1.dtype)
 
         # Warp t for broadcasting to match x1 dimensions
         t_broadcast = t.view(batch_size, *([1] * (x1.ndim - 1)))
@@ -97,7 +97,7 @@ class ContinuousFlowMatching(nn.Module):
         # Compute straight-line interpolation path xt (Rectified Flow)
         # mathematically aligned with target velocity u_t = x1 - x0
         # Add sigma_min noise for trajectory regularization
-        noise = torch.randn(x0.shape, device=x1.device, dtype=x1.dtype, generator=generator)
+        noise = torch.randn(x0.shape, device=x1.device, dtype=x1.dtype)
         xt = t_broadcast * x1 + (1 - t_broadcast) * x0 + self.sigma_min * noise
 
         # Ground truth target velocity: u_t(x1, x0) = x1 - x0
