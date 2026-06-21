@@ -200,6 +200,8 @@ class Jamba2DBlock(nn.Module):
         block_size: int = 16,  # 16x16 tokens = 256 tokens per block
         scan_directions: int = 4,
         shift_size: int = 0,
+        drop_path_rate: float = 0.0,
+        drop_path_mode: str = "none",
     ) -> None:
         """Initializes the Jamba-2D block.
 
@@ -211,6 +213,8 @@ class Jamba2DBlock(nn.Module):
             block_size: Spatial block size for dense attention.
             scan_directions: Number of scanning directions.
             shift_size: Number of pixels to shift the grid for cyclic block attention.
+            drop_path_rate: Drop path probability.
+            drop_path_mode: Mode of drop path, one of 'none', 'layer', 'standard', 'packing'.
         """
         super().__init__()
         self.dim = dim
@@ -218,6 +222,8 @@ class Jamba2DBlock(nn.Module):
         self.tokens_per_block = block_size * block_size
         self.scan_directions = scan_directions
         self.shift_size = shift_size
+        self.drop_path_rate = drop_path_rate
+        self.drop_path_mode = drop_path_mode
         self._attn_masks = {}  # Cache for Swin-style cyclic shift masks
 
         # AdaLN-Zero for weight modulation and conditioning
@@ -501,6 +507,8 @@ class Jamba2DBackbone(nn.Module):
         state_dim: int = 64,
         block_size: int = 16,
         scan_directions: int = 4,
+        drop_path_rate: float = 0.0,
+        drop_path_mode: str = "none",
     ) -> None:
         """Initializes the Backbone assembly.
 
@@ -512,6 +520,8 @@ class Jamba2DBackbone(nn.Module):
             state_dim: SSM state dimension.
             block_size: Block size for local attention segment.
             scan_directions: Number of scanning directions.
+            drop_path_rate: Maximum Drop path probability.
+            drop_path_mode: Mode of drop path, one of 'none', 'layer', 'standard', 'packing'.
         """
         super().__init__()
         self.dim = dim
@@ -529,6 +539,8 @@ class Jamba2DBackbone(nn.Module):
                     block_size=block_size,
                     scan_directions=scan_directions,
                     shift_size=0 if (i % 2 == 0) else block_size // 2,
+                    drop_path_rate=drop_path_rate * (i / max(1, num_layers - 1)),
+                    drop_path_mode=drop_path_mode,
                 )
                 for i in range(num_layers)
             ]

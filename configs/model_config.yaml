@@ -21,6 +21,11 @@ model:
     gumbel_temperature: 1.0
     sparsity_factor: 0.1
 
+  regularization:
+    drop_path_rate: 0.1
+    drop_path_mode: "packing"  # Options: "packing", "layer", "standard", "none"
+
+
   quantization:
     weight_precision: "NVFP4"
     activation_precision: "MXFP8"
