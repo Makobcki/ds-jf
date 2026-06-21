@@ -132,6 +132,13 @@ class DSJFPipeline(nn.Module):
             with open(model_config_path) as f:
                 model_cfg = yaml.safe_load(f)
 
+        from training.config_validation import ValidationError, validate_model_config
+
+        try:
+            validate_model_config(model_cfg)
+        except ValidationError as e:
+            raise ValueError(f"Invalid model configuration: {e}") from e
+
         m = model_cfg["model"]
         dim = m["dimension"]
         num_layers = m["num_layers"]

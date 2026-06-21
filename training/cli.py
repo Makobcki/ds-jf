@@ -8,7 +8,11 @@ import bitsandbytes as bnb
 import torch
 
 from data.dataloader import DualSpaceDataLoader, DualSpaceDataset, SingleBatchDataLoader
-from training.config_validation import validate_model_config, validate_training_config
+from training.config_validation import (
+    ValidationError,
+    validate_model_config,
+    validate_training_config,
+)
 from training.logger import setup_logger
 from training.trainers.base_trainer import BaseFlowTrainer
 from training.utils.checkpoint import load_checkpoint, save_checkpoint
@@ -62,8 +66,12 @@ def main() -> None:
     train_cfg = load_yaml_config(args.training_config)
 
     # Validate configurations
-    validate_model_config(model_cfg)
-    validate_training_config(train_cfg)
+    try:
+        validate_model_config(model_cfg)
+        validate_training_config(train_cfg)
+    except ValidationError as e:
+        logger.error(f"Configuration validation failed: {e}")
+        sys.exit(1)
     logger.info("Configurations validated successfully.")
 
     import torch.distributed as dist
@@ -403,7 +411,11 @@ def eval_main() -> None:
 
     logger.info("Loading model configuration...")
     model_cfg = load_yaml_config(args.model_config)
-    validate_model_config(model_cfg)
+    try:
+        validate_model_config(model_cfg)
+    except ValidationError as e:
+        logger.error(f"Configuration validation failed: {e}")
+        sys.exit(1)
     logger.info("Model configuration validated successfully.")
 
     logger.info("Loading checkpoint from %s...", args.checkpoint_path)
