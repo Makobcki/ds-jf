@@ -372,6 +372,10 @@ class Jamba2DBlock(nn.Module):
             grid_dim = int(seq_len**0.5)
             h = w = grid_dim
 
+        # Reset router loss to prevent stale graph backward if block is dropped
+        if hasattr(self, "router"):
+            self.router.load_balancing_loss = torch.tensor(0.0, device=x.device, dtype=x.dtype)
+
         from models.modules.droppath import apply_droppath
 
         drop_prob = self.drop_path_rate if self.training else 0.0
