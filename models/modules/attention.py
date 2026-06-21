@@ -88,7 +88,6 @@ class CrossAttention(nn.Module):
         self.out_proj = nn.Linear(self.inner_dim, dim, bias=False)
 
         # Zero-initialize the output projection for smooth integration
-        nn.init.zeros_(self.out_proj.weight)
 
     def forward(
         self,
@@ -179,6 +178,10 @@ class FlashDenseAttention(nn.Module):
         self.in_proj = nn.Linear(dim, 3 * self.inner_dim, bias=bias)
         self.out_proj = nn.Linear(self.inner_dim, dim, bias=bias)
 
+        # Zero-initialize the output projection for smooth integration
+        if bias:
+            nn.init.zeros_(self.out_proj.bias)
+
     def forward(
         self,
         x: torch.Tensor,
@@ -214,26 +217,43 @@ class FlashDenseAttention(nn.Module):
         k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
         v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
 
-        # Apply 2D-RoPE if coordinates are provided
-        if coords is not None:
-            freqs_cos, freqs_sin = compute_2d_rope_freqs(coords, self.head_dim, grid_dim=grid_dim)
-            q = apply_rotary_emb(q, freqs_cos, freqs_sin)
-            k = apply_rotary_emb(k, freqs_cos, freqs_sin)
-
-        if kv_cache is not None:
-            k, v = kv_cache.update(k, v)
-
-        # SDPA auto-dispatches to FlashAttention-2/3 on CUDA, mem-efficient, or math backend
-        # FlashAttention kernel: tiled matmul in SRAM, never materializes N×N attention matrix
         dropout_p = self.dropout if self.training else 0.0
-        out = F.scaled_dot_product_attention(
-            q,
-            k,
-            v,
-            attn_mask=attn_mask,
-            dropout_p=dropout_p,
-            is_causal=False,  # Intra-block attention is fully bidirectional
-        )  # (B, h, N, d)
+
+        if coords is not None and kv_cache is None:
+            from kernels.fused_rope_attention import fused_rope_attention
+
+            freqs_cos, freqs_sin = compute_2d_rope_freqs(coords, self.head_dim, grid_dim=grid_dim)
+            out = fused_rope_attention(
+                q,
+                k,
+                v,
+                freqs_cos,
+                freqs_sin,
+                attn_mask=attn_mask,
+                dropout_p=dropout_p,
+                is_causal=False,
+            )
+        else:
+            # Apply 2D-RoPE if coordinates are provided
+            if coords is not None:
+                freqs_cos, freqs_sin = compute_2d_rope_freqs(
+                    coords, self.head_dim, grid_dim=grid_dim
+                )
+                q = apply_rotary_emb(q, freqs_cos, freqs_sin)
+                k = apply_rotary_emb(k, freqs_cos, freqs_sin)
+
+            if kv_cache is not None:
+                k, v = kv_cache.update(k, v)
+
+            # SDPA auto-dispatches to FlashAttention-2/3 on CUDA, mem-efficient, or math backend
+            out = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                attn_mask=attn_mask,
+                dropout_p=dropout_p,
+                is_causal=False,  # Intra-block attention is fully bidirectional
+            )  # (B, h, N, d)
 
         # Reshape back: (B, h, N, d) -> (B, N, h*d) -> project to (B, N, C)
         out = out.transpose(1, 2).contiguous().view(batch_size, seq_len, self.inner_dim)
@@ -285,6 +305,8 @@ class SparseGlobalAttention(nn.Module):
 
         self.out_proj = nn.Linear(self.inner_dim, dim, bias=False)
         self.scale = 1.0 / math.sqrt(self.head_dim)
+
+        # Zero-initialize the output projection for smooth integration
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
         """Forward pass of the SparseGlobalAttention.
@@ -387,6 +409,10 @@ class RingAttention(nn.Module):
         self.in_proj = nn.Linear(dim, 3 * self.inner_dim, bias=bias)
         self.out_proj = nn.Linear(self.inner_dim, dim, bias=bias)
         self.scale = 1.0 / math.sqrt(self.head_dim)
+
+        # Zero-initialize the output projection for smooth integration
+        if bias:
+            nn.init.zeros_(self.out_proj.bias)
 
     def forward(
         self,

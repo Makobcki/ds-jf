@@ -101,7 +101,6 @@ class Mamba2DMixer(nn.Module):
 
         # Output projection
         self.out_proj = QuantizedLinear(self.inner_dim, dim, bias=False)
-        nn.init.zeros_(self.out_proj.weight)
         if getattr(self.out_proj, "use_nvfp4", False):
             self.out_proj._pack_weights()
 
