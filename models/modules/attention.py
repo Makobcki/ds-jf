@@ -1,6 +1,7 @@
 """Attention modules: FlashDenseAttention for intra-block and SparseGlobalAttention for global context."""
 
 import math
+import typing
 from typing import Any
 
 import torch
@@ -15,6 +16,7 @@ def compute_2d_rope_freqs(
     head_dim: int,
     base: float = 10000.0,
     grid_dim: tuple[int, int] | None = None,
+    inv_freq_tensor: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Computes 2D Rotary Position Embedding frequencies."""
     half_dim = head_dim // 2
@@ -29,9 +31,12 @@ def compute_2d_rope_freqs(
         x = x * max(1.0, (w - 1) / 2.0)
         y = y * max(1.0, (h - 1) / 2.0)
 
-    inv_freq = 1.0 / (
-        base ** (torch.arange(0, half_dim, 2, dtype=torch.float32, device=coords.device) / half_dim)
-    )
+    if inv_freq_tensor is None:
+        inv_freq_tensor = 1.0 / (
+            base ** (torch.arange(0, half_dim, 2, dtype=torch.float32) / half_dim)
+        ).to(device=coords.device)
+
+    inv_freq = inv_freq_tensor
 
     freqs_x = x.unsqueeze(-1).float() * inv_freq
     freqs_y = y.unsqueeze(-1).float() * inv_freq
@@ -88,6 +93,7 @@ class CrossAttention(nn.Module):
         self.out_proj = nn.Linear(self.inner_dim, dim, bias=False)
 
         # Zero-initialize the output projection for smooth integration
+        nn.init.zeros_(self.out_proj.weight)
 
     def forward(
         self,
@@ -182,6 +188,10 @@ class FlashDenseAttention(nn.Module):
         if bias:
             nn.init.zeros_(self.out_proj.bias)
 
+        half_dim = self.head_dim // 2
+        inv_freq = 1.0 / (10000.0 ** (torch.arange(0, half_dim, 2, dtype=torch.float32) / half_dim))
+        self.register_buffer("inv_freq", inv_freq, persistent=False)
+
     def forward(
         self,
         x: torch.Tensor,
@@ -222,7 +232,13 @@ class FlashDenseAttention(nn.Module):
         if coords is not None and kv_cache is None:
             from kernels.fused_rope_attention import fused_rope_attention
 
-            freqs_cos, freqs_sin = compute_2d_rope_freqs(coords, self.head_dim, grid_dim=grid_dim)
+            # Recompute frequencies for dynamic shapes
+            freqs_cos, freqs_sin = compute_2d_rope_freqs(
+                coords,
+                self.head_dim,
+                grid_dim=grid_dim,
+                inv_freq_tensor=typing.cast(torch.Tensor, self.inv_freq),
+            )
             out = fused_rope_attention(
                 q,
                 k,
@@ -237,7 +253,10 @@ class FlashDenseAttention(nn.Module):
             # Apply 2D-RoPE if coordinates are provided
             if coords is not None:
                 freqs_cos, freqs_sin = compute_2d_rope_freqs(
-                    coords, self.head_dim, grid_dim=grid_dim
+                    coords,
+                    self.head_dim,
+                    grid_dim=grid_dim,
+                    inv_freq_tensor=typing.cast(torch.Tensor, self.inv_freq),
                 )
                 q = apply_rotary_emb(q, freqs_cos, freqs_sin)
                 k = apply_rotary_emb(k, freqs_cos, freqs_sin)

@@ -31,6 +31,11 @@ def mxfp8_activation_checkpointing(enabled: bool) -> typing.Iterator[None]:
         yield
         return
 
+    # torch.compile (Dynamo) does not support tracing through saved_tensors_hooks
+    if torch.compiler.is_compiling():
+        yield
+        return
+
     def pack(x: torch.Tensor) -> typing.Any:
         if x.dtype in (torch.float16, torch.bfloat16, torch.float32) and x.numel() > 1024:
             x_fp8, scale = compress_weight_to_fp8(x)
@@ -351,17 +356,19 @@ class Jamba2DBlock(nn.Module):
         h: int | None = None,
         w: int | None = None,
         kv_cache: KVCache | None = None,
-    ) -> torch.Tensor:
+        router_losses: list[torch.Tensor] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Forward pass of the Jamba-2D block.
 
         Args:
-            x: Input tensor of shape (B, N, C).
-            coords: Coordinate maps of shape (B, N, 2).
-            cond_emb: Optional joint conditioning embedding of shape (B, C).
-            text_cond: Optional text conditioning embeddings.
-            h: Optional height dimension of the grid.
-            w: Optional width dimension of the grid.
-            kv_cache: Optional KV Cache for attention.
+            x: Input grid of shape (B, h_orig, w_orig, dim).
+            coords: Unused compatibility arg.
+            cond_emb: Optional conditioning embedding.
+            text_cond: Optional text conditioning sequence.
+            h: Height.
+            w: Width.
+            kv_cache: Optional kv cache dict.
+            router_losses: Optional list to append routing losses.
 
         Returns:
             Output tensor of shape (B, N, C).
@@ -372,9 +379,7 @@ class Jamba2DBlock(nn.Module):
             grid_dim = int(seq_len**0.5)
             h = w = grid_dim
 
-        # Reset router loss to prevent stale graph backward if block is dropped
-        if hasattr(self, "router"):
-            self.router.load_balancing_loss = torch.tensor(0.0, device=x.device, dtype=x.dtype)
+        # Removed router loss reset to avoid side effects
 
         from models.modules.droppath import apply_droppath
 
@@ -397,48 +402,45 @@ class Jamba2DBlock(nn.Module):
 
             attn_mask = None
             if self.shift_size > 0:
-                key = (h_padded, w_padded)
-                if key not in self._attn_masks:
-                    img_mask = torch.zeros((1, h_padded, w_padded, 1), device=x_in.device)
-                    h_slices = (
-                        slice(0, -self.block_size),
-                        slice(-self.block_size, -self.shift_size),
-                        slice(-self.shift_size, None),
+                img_mask = torch.zeros((1, h_padded, w_padded, 1), device=x_in.device)
+                h_slices = (
+                    slice(0, -self.block_size),
+                    slice(-self.block_size, -self.shift_size),
+                    slice(-self.shift_size, None),
+                )
+                w_slices = (
+                    slice(0, -self.block_size),
+                    slice(-self.block_size, -self.shift_size),
+                    slice(-self.shift_size, None),
+                )
+                cnt = 0
+                for h_s in h_slices:
+                    for w_s in w_slices:
+                        img_mask[:, h_s, w_s, :] = cnt
+                        cnt += 1
+                img_mask = torch.roll(
+                    img_mask, shifts=(-self.shift_size, -self.shift_size), dims=(1, 2)
+                )
+                mask_windows = (
+                    img_mask.view(
+                        1,
+                        h_padded // self.block_size,
+                        self.block_size,
+                        w_padded // self.block_size,
+                        self.block_size,
+                        1,
                     )
-                    w_slices = (
-                        slice(0, -self.block_size),
-                        slice(-self.block_size, -self.shift_size),
-                        slice(-self.shift_size, None),
-                    )
-                    cnt = 0
-                    for h_s in h_slices:
-                        for w_s in w_slices:
-                            img_mask[:, h_s, w_s, :] = cnt
-                            cnt += 1
-                    img_mask = torch.roll(
-                        img_mask, shifts=(-self.shift_size, -self.shift_size), dims=(1, 2)
-                    )
-                    mask_windows = (
-                        img_mask.view(
-                            1,
-                            h_padded // self.block_size,
-                            self.block_size,
-                            w_padded // self.block_size,
-                            self.block_size,
-                            1,
-                        )
-                        .permute(0, 1, 3, 2, 4, 5)
-                        .contiguous()
-                        .view(-1, self.block_size * self.block_size)
-                    )
-                    diff = mask_windows.unsqueeze(1) - mask_windows.unsqueeze(2)
-                    mask = (
-                        diff.masked_fill(diff != 0, float("-inf"))
-                        .masked_fill(diff == 0, 0.0)
-                        .to(dtype=x_in.dtype)
-                    )
-                    self._attn_masks[key] = mask.unsqueeze(1)
-                attn_mask = self._attn_masks[key].repeat(x_in.shape[0], 1, 1, 1)
+                    .permute(0, 1, 3, 2, 4, 5)
+                    .contiguous()
+                    .view(-1, self.block_size * self.block_size)
+                )
+                diff = mask_windows.unsqueeze(1) - mask_windows.unsqueeze(2)
+                mask = (
+                    diff.masked_fill(diff != 0, float("-inf"))
+                    .masked_fill(diff == 0, 0.0)
+                    .to(dtype=x_in.dtype)
+                )
+                attn_mask = mask.unsqueeze(1).repeat(x_in.shape[0], 1, 1, 1)
 
             blocks_attn = self.local_attn(
                 blocks,
@@ -490,6 +492,8 @@ class Jamba2DBlock(nn.Module):
             )
 
         # 3. Inter-block SSM
+        router_loss_container = [None]
+
         def ssm_fn(x_in: torch.Tensor, cond_emb_in: torch.Tensor | None) -> torch.Tensor:
             if cond_emb_in is not None:
                 params = self.adaln.cond_proj(cond_emb_in).unsqueeze(1)
@@ -509,7 +513,14 @@ class Jamba2DBlock(nn.Module):
                 typing.Callable[..., torch.Tensor], fused_adaln_zero_mamba_first_layer
             )(x_in, scale_s_exp, shift_s_exp, None)
             x_ssm_grid = x_ssm_in.view(x_in.shape[0], h, w, dim).permute(0, 3, 1, 2).contiguous()
-            routing_weights = self.router(x_ssm_grid)
+            # Learnable Content-dependent Scan Routing
+            routing_weights = None
+            if hasattr(self, "router"):
+                routing_weights, r_loss = self.router(x_ssm_grid)
+                if router_loss_container is not None:
+                    router_loss_container[0] = r_loss
+
+            # Mamba-2D Mixer
             ssm_out_grid = self.ssm_mixer(x_ssm_grid, routing_weights=routing_weights)
             ssm_out = ssm_out_grid.permute(0, 2, 3, 1).contiguous().view(x_in.shape[0], h * w, dim)
             return gate_s * ssm_out
@@ -523,7 +534,7 @@ class Jamba2DBlock(nn.Module):
             static_kwargs={},
         )
 
-        return x
+        return x, router_loss_container[0]
 
 
 class Jamba2DBackbone(nn.Module):
@@ -599,6 +610,7 @@ class Jamba2DBackbone(nn.Module):
         h: int | None = None,
         w: int | None = None,
         kv_caches: list[KVCache] | None = None,
+        router_losses: list[torch.Tensor] | None = None,
     ) -> torch.Tensor:
         """Forward pass of the full Jamba-2D backbone.
 
@@ -610,6 +622,7 @@ class Jamba2DBackbone(nn.Module):
             h: Optional height dimension of the grid.
             w: Optional width dimension of the grid.
             kv_caches: Optional list of KVCache objects per layer.
+            router_losses: Optional list to append routing losses.
 
         Returns:
             Latent tensor of shape (B, N, C) after processing.
@@ -643,12 +656,37 @@ class Jamba2DBackbone(nn.Module):
                     "FP8",
                     "NVFP8",
                 )
-                with mxfp8_activation_checkpointing(use_mxfp8):
-                    x = checkpoint(  # type: ignore
-                        block, x, coords, cond_emb, text_cond, h, w, use_reentrant=False
+
+                if torch.compiler.is_compiling():
+                    # Let AOT Autograd handle rematerialization instead of manual checkpoint
+                    x, r_loss = block(
+                        x,
+                        coords=coords,
+                        cond_emb=cond_emb,
+                        text_cond=text_cond,
+                        h=h,
+                        w=w,
                     )
+                    if router_losses is not None and r_loss is not None:
+                        router_losses.append(r_loss)
+                else:
+                    with mxfp8_activation_checkpointing(use_mxfp8):
+                        x, r_loss = checkpoint(  # type: ignore
+                            block,
+                            x,
+                            coords,
+                            cond_emb,
+                            text_cond,
+                            h,
+                            w,
+                            None,
+                            None,
+                            use_reentrant=False,
+                        )
+                        if router_losses is not None and r_loss is not None:
+                            router_losses.append(r_loss)
             else:
-                x = block(
+                x, r_loss = block(
                     x,
                     coords=coords,
                     cond_emb=cond_emb,
@@ -656,7 +694,10 @@ class Jamba2DBackbone(nn.Module):
                     h=h,
                     w=w,
                     kv_cache=layer_cache,
+                    router_losses=None,
                 )
+                if router_losses is not None and r_loss is not None:
+                    router_losses.append(r_loss)
 
         # Final global bottleneck attention block
         x_norm = self.norm(x)
@@ -774,6 +815,7 @@ class DualSpaceJambaFlow(nn.Module):
         t: torch.Tensor,
         cond: torch.Tensor,
         kv_caches: list[KVCache] | None = None,
+        router_losses: list[torch.Tensor] | None = None,
     ) -> torch.Tensor:
         """Forward pass of the wrapper model.
 
@@ -782,6 +824,7 @@ class DualSpaceJambaFlow(nn.Module):
             t: Time steps tensor of shape (B,).
             cond: Conditioning tensor of shape (B, L, D_cond).
             kv_caches: Optional list of KVCache objects per layer.
+            router_losses: Optional list to append routing losses.
 
         Returns:
             Predicted velocity tensor of shape (B, C_latent, H, W).
@@ -823,6 +866,7 @@ class DualSpaceJambaFlow(nn.Module):
             h=h_p,
             w=w_p,
             kv_caches=kv_caches,
+            router_losses=router_losses,
         )  # (B, H/p*W/p, dim)
 
         # 6. Project back and Unpatchify

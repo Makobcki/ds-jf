@@ -62,7 +62,7 @@ def test_jamba_block_identity_at_init():
     coords = torch.randn(B, N, 2)
     cond_emb = torch.randn(B, dim)
 
-    out = block(x, coords=coords, cond_emb=cond_emb)
+    out, _ = block(x, coords=coords, cond_emb=cond_emb)
 
     diff = (out - x).abs().max().item()
     print(f"Max diff for block: {diff}")

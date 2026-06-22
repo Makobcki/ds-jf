@@ -1,6 +1,6 @@
 model:
   name: "ds-jf-hybrid"
-  dimension: 512
+  dimension: 1024
   num_layers: 8
   block_size: 4  # Block segment 16x16 = 256 tokens
 
@@ -11,7 +11,7 @@ model:
     scan_directions: 4  # Horizontal, Vertical, Diagonal, Anti-diagonal
 
   attention:
-    num_heads: 8
+    num_heads: 16
     head_dim: 64
     linear_attention: true
     compression_ratio: 8
@@ -23,7 +23,7 @@ model:
 
   regularization:
     drop_path_rate: 0.1
-    drop_path_mode: "packing"  # Options: "packing", "layer", "standard", "none"
+    drop_path_mode: "standard"  # Options: "packing", "layer", "standard", "none"
 
 
   quantization:

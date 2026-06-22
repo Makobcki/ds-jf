@@ -3,11 +3,6 @@
 import argparse
 import sys
 
-import torch
-
-from models.backbones.decoder import LatentDecoder
-from models.backbones.jamba_2d import DualSpaceJambaFlow, Jamba2DBackbone
-from models.flow.flow_matching import EulerODESolver, HeunODESolver
 from training.logger import setup_logger
 
 logger = setup_logger("sample")
@@ -42,9 +37,14 @@ def main() -> None:
 
     import os
 
+    import torch
     import yaml
     from PIL import Image
     from transformers import AutoTokenizer, CLIPTextModel
+
+    from models.backbones.decoder import LatentDecoder
+    from models.backbones.jamba_2d import DualSpaceJambaFlow, Jamba2DBackbone
+    from models.flow.flow_matching import EulerODESolver, HeunODESolver
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     logger.info("Using device: %s", device)

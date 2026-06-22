@@ -60,3 +60,6 @@ scratch/
 scratch_*.py
 run.log
 *.db
+pytest_out*.txt
+pipeline_err.txt
+*_vram_temp.yaml

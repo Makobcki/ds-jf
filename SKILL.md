@@ -1,137 +1,41 @@
 ---
-name: ds-jf-skills
-description: "Use when developing, testing, caching, training, or sampling with the ds-jf (Dual-Space Jamba Flow) engine."
+name: ds-jf-master-index
+description: "Master directory of ds-jf workflows, CLI commands, and specialized agent skills."
 category: project-reference
 risk: safe
-source: community
-date_added: "2026-06-06"
 ---
 
-## Research Overview
+# ds-jf Master Skill Index
 
-This skill set aligns with the specifications detailed in [RESEARCH.md](file:///home/frosty/ds-mm/docs/RESEARCH.md) and [ROADMAP.md](file:///home/frosty/ds-mm/docs/ROADMAP.md), describing the hybrid generative architecture (Attention + SSM), Flow Matching, and Nvidia Blackwell optimizations. The project structure follows KISS principles, prioritizing model research and architecture over production.
+This project uses a rigorous, methodical approach to Deep Learning development. You have access to a specialized suite of skills in the `.agents/skills/` directory.
 
-# ds-jf Development Skills
+## 🧭 Which Skill Should I Use?
 
-A comprehensive developer manual and skill guide for the **ds-jf** (Dual-Space Jamba Flow) generation, distillation, and training stack.
+Do not rely on generic software engineering heuristics. When assigned a task, identify its nature and immediately read the corresponding skill file:
 
----
+| Task Type                      | Target Skill Directory to Read                   | Purpose                                                                                               |
+| :----------------------------- | :----------------------------------------------- | :---------------------------------------------------------------------------------------------------- |
+| **Bugs, OOMs, Loss Plateaus**  | `.agents/skills/systematic-debugging/`           | Teaches Empirical Math Verification, `git log` regression analysis, and tensor shape tracking.        |
+| **New Math, Kernels, Layers**  | `.agents/skills/test-driven-development/`        | Enforces writing naive PyTorch reference tests to prove mathematical equivalence before optimization. |
+| **Large Features & Epics**     | `.agents/skills/subagent-driven-development/`    | Explains how to dispatch specialized personas (e.g., _Flow Matching Architect_, _Triton Engineer_).   |
+| **Multi-step Architecture**    | `.agents/skills/writing-plans/`                  | Framework for documenting changes before coding to avoid breaking public APIs.                        |
+| **Refactoring & PR Readiness** | `.agents/skills/verification-before-completion/` | Final checklist ensuring `check_project.sh` passes and no VRAM leaks exist.                           |
 
-## ⚡ Quick Decision Tree
+## 🚀 ds-jf CLI Cheat Sheet
 
-### What do you need to do?
+Use `uv run <command>` for all environment interactions.
 
-1. **Set Up the Environment / Verify Installation:**
-   - Install dependencies: `uv pip install -e ".[all]"`
-   - Verify environment and syntax: `python -m scripts.lint` or `ds-lint`
-   - Run project validation suite: `bash scripts/check_project.sh`
+| Action                   | Command                                             | Target / Purpose                                  |
+| :----------------------- | :-------------------------------------------------- | :------------------------------------------------ |
+| **Validate Project**     | `bash scripts/check_project.sh`                     | Runs py_compile, ruff, pytest, and dry-runs.      |
+| **Run Linter/Formatter** | `uv run ruff check --fix . && uv run ruff format .` | Enforces Google Python Style Guide.               |
+| **Run Unit Tests**       | `uv run pytest -q tests/`                           | Validates layer shapes and kernel equivalence.    |
+| **Prepare Text Cache**   | `uv run ds-prepare-text-cache`                      | Caches frozen CLIP/T5 text embeddings.            |
+| **Prepare Latents**      | `uv run ds-prepare-latents`                         | Precomputes VAE image latents.                    |
+| **Train (Smoke Test)**   | `uv run ds-train --dry-run`                         | Verifies training loop without burning GPU hours. |
+| **Sample (Inference)**   | `uv run ds-sample`                                  | Flow Matching generation entry point.             |
 
-2. **Prepare Dataset and Cache:**
-   - Prepare text encodings (CLIP/T5): `ds-prepare-text-cache` (or `python -m data.prepare_text_cache`)
-   - Prepare image latents (VAE): `ds-prepare-latents` (or `python -m data.prepare_latents`)
-   - Validate cache integrity: `ds-cache-validate` (or `python -m data.validate_cache`)
+## ⚠️ Critical Reminder: Mathematical Constraints
 
-3. **Train the Model:**
-   - Run smoke dry-run: `ds-train --dry-run --set training.use=single_gpu_debug`
-   - Run smoke training: `ds-train --set training.use=single_gpu_debug`
-   - Use custom config: `ds-train --config configs/train.yaml`
-
-4. **Inference & Sampling:**
-   - Text-to-Image: `ds-sample --ckpt <path> --prompt "..." --sampler flow_heun`
-   - Image-to-Image: `ds-sample --ckpt <path> --task img2img --init-image <path> --strength 0.55`
-   - Inpainting: `ds-sample --ckpt <path> --task inpaint --init-image <path> --mask <path>`
-
-5. **Benchmarking & Evaluation:**
-   - Run SOTA baseline and metrics: `ds-eval --config configs/eval.yaml` (or `python -m evaluation.metrics.eval_cli`)
-
----
-
-## 📚 Component Index & Commands
-
-| CLI Command / Script    | Path / Module                | Purpose                                                   |
-| ----------------------- | ---------------------------- | --------------------------------------------------------- |
-| `ds-train`              | `scripts/train.py`           | Main training & distillation loop entry point             |
-| `ds-sample`             | `scripts/sample.py`          | Inference / generation entry point (Flow Matching)        |
-| `ds-prepare-text-cache` | `data/prepare_text_cache.py` | Extracts and caches frozen CLIP/T5 text embeddings        |
-| `ds-prepare-latents`    | `data/prepare_latents.py`    | Precomputes and caches VAE image latents                  |
-| `ds-cache-validate`     | `data/validate_cache.py`     | Asserts latent/text cache alignment with dataset metadata |
-| `ds-eval`               | `scripts/eval.py`            | Runs model benchmarking (ImageReward, HPSv2, DPG-Bench)   |
-| `ds-lint`               | `scripts/lint.py`            | Project linter (compilation, hygiene check)               |
-| `ds-config-resolve`     | `configs/`                   | Configuration directory containing YAML config schemas    |
-
----
-
-## 🛠️ Developer Workflows
-
-### 1. Verification & Formatting Loop
-
-Always run this loop before committing any changes.
-The project includes a validation script `scripts/check_project.sh` that checks for:
-
-- Syntax errors (`py_compile`)
-- Coding style & hygiene (no trailing whitespace, correct UTF-8, LF endings)
-- Ruff lint errors (Ruff is the primary linter tool)
-- Test suite pass rates (`pytest`)
-- Dry-runs for training configs and sample CLIs
-- Banned legacy keywords
-
-**Command:**
-
-```bash
-bash scripts/check_project.sh
-```
-
-**Banned Legacy Terms Check:**
-The project is strictly focused on **DS-JF Engine / Flow Matching**. Do not introduce legacy architectures or keywords:
-
-- 🚫 `unet` / `U-Net`
-- 🚫 `DDPM` / `DDIM` / `DPM`
-- 🚫 `BPE`
-- 🚫 `v_prediction`
-- 🚫 `min_snr`
-
-### 2. Cache Preparation
-
-Training requires pre-cached text embeddings and image latents for high performance.
-
-**Step 1: Text Cache**
-
-```bash
-python -m data.prepare_text_cache --config configs/train.yaml
-```
-
-**Step 2: Latents Cache**
-
-```bash
-python -m data.prepare_latents --config configs/train.yaml
-```
-
-**Step 3: Validate**
-
-```bash
-python -m data.validate_cache --config configs/train.yaml
-```
-
----
-
-## 📝 Coding Standards
-
-1. **Style**: Follow the Google Python Style Guide.
-2. **Type Hints**: Mandatory for all new or modified functions/classes.
-3. **Config**: Nested configurations using YAML or KDL. Flat configurations are prohibited.
-4. **Exceptions**: Do not use empty `except:` blocks. Raise specific exceptions (e.g. `ValueError`, `RuntimeError`).
-5. **Linting**:
-   ```bash
-   # Automatically fix formatting and safe lint errors
-   ruff check --fix .
-   ruff format .
-   python -m scripts.lint --fix
-   ```
-
----
-
-## 🔗 Related Documentation
-
-- Technical Specification: [RESEARCH.md](file:///home/frosty/ds-mm/docs/RESEARCH.md)
-- Development Roadmap: [ROADMAP.md](file:///home/frosty/ds-mm/docs/ROADMAP.md)
-- Phase specifications: [PX.md](file:///home/frosty/ds-mm/docs/PX.md), where `X` is a number of phase
+- Target Velocity: $u_t = x_1 - x_0$
+- Do NOT use `Min-SNR-gamma` or `DDPM` logic. This is a Rectified Flow architecture.

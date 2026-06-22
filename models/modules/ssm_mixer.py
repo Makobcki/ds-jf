@@ -188,15 +188,15 @@ class Mamba2DMixer(nn.Module):
 
             # Fused discretization scan
             fused = fused_2d_scan(
-                x=x_grid,
-                A=self.A_log,
-                W_B=self.W_B,
-                W_C=self.W_C,
-                W_dt=self.W_dt,
-                dt_bias=self.dt_bias,
-                head_dim=self.head_dim,
+                x_grid,
+                self.A_log,
+                self.W_B,
+                self.W_C,
+                self.W_dt,
+                self.dt_bias,
+                self.head_dim,
             )
-            fused = fused.view(batch_size, h, w, self.inner_dim)
+            fused = fused.view(batch_size, h, w, self.inner_dim).clone()
         else:
             # Horizontal scan: (B, H, W, D) -> sequence length is W
             x_flat_h = x_conv_out.permute(0, 2, 3, 1).contiguous()  # (B, H, W, inner_dim)

@@ -217,7 +217,9 @@ class BaseFlowTrainer:
                             param.grad.div_(dist.get_world_size(cp_group))
 
                 if self.grad_clip is not None:
-                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
+                    torch.nn.utils.clip_grad_norm_(
+                        self.model.parameters(), self.grad_clip, foreach=True
+                    )
                 self.optimizer.step()
                 self.optimizer.zero_grad(set_to_none=True)
 

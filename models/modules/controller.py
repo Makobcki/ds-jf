@@ -42,7 +42,7 @@ class LearnedScanRouter(nn.Module):
             nn.Linear(hidden_dim, num_routes),
         )
 
-    def forward(self, x: torch.Tensor, hard: bool = False) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, hard: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
         """Forward pass predicting the route weights.
 
         Args:
@@ -58,9 +58,9 @@ class LearnedScanRouter(nn.Module):
             # Compute Load Balancing Loss to prevent route collapse
             probs = F.softmax(logits, dim=-1)
             mean_probs = probs.mean(dim=0)
-            self.load_balancing_loss = self.num_routes * torch.sum(mean_probs**2) - 1.0
+            load_balancing_loss = self.num_routes * torch.sum(mean_probs**2) - 1.0
         else:
-            self.load_balancing_loss = 0.0
+            load_balancing_loss = torch.zeros(1, device=x.device, dtype=x.dtype).squeeze()
 
         if self.training:
             # Gumbel-Softmax sampling during training
@@ -69,4 +69,4 @@ class LearnedScanRouter(nn.Module):
             # Standard Softmax during inference
             weights = F.softmax(logits / self.temperature, dim=-1)
 
-        return weights
+        return weights, load_balancing_loss

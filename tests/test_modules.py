@@ -55,7 +55,7 @@ def test_learned_scan_router() -> None:
     x = torch.randn(batch_size, channels, h, w)
 
     router = LearnedScanRouter(in_channels=channels, num_routes=4)
-    weights = router(x)
+    weights, loss = router(x)
 
     assert weights.shape == (batch_size, 4), (
         f"Expected shape {(batch_size, 4)}, got {weights.shape}"
@@ -75,7 +75,7 @@ def test_jamba_2d_block_forward_backward() -> None:
     coords = torch.randn(batch_size, seq_len, 2)
 
     block = Jamba2DBlock(dim=dim, num_heads=4, head_dim=16, state_dim=16, block_size=2)
-    out = block(x, coords)
+    out, _ = block(x, coords=coords, h=4, w=4)
 
     assert out.shape == x.shape, f"Expected shape {x.shape}, got {out.shape}"
     assert not torch.isnan(out).any(), "NaN detected in block output"

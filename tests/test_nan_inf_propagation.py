@@ -7,7 +7,7 @@ from models.modules.ssm_mixer import Mamba2DMixer
 
 def test_associative_scan_nan_propagation() -> None:
     """Verifies that NaN values propagate forward in time but do not affect past steps."""
-    mixer = Mamba2DMixer(dim=8, state_dim=4, d_conv=3)
+    mixer = Mamba2DMixer(dim=8, state_dim=4, d_conv=3, ssm_version="v1")
 
     batch_size = 1
     seq_len = 8
@@ -42,7 +42,7 @@ def test_associative_scan_nan_propagation() -> None:
 
 def test_associative_scan_inf_propagation() -> None:
     """Verifies that Inf values propagate correctly in the scan sequence."""
-    mixer = Mamba2DMixer(dim=8, state_dim=4, d_conv=3)
+    mixer = Mamba2DMixer(dim=8, state_dim=4, d_conv=3, ssm_version="v1")
 
     batch_size = 1
     seq_len = 8
@@ -75,7 +75,7 @@ def test_associative_scan_inf_propagation() -> None:
 
 def test_associative_scan_nan_in_parameters() -> None:
     """Verifies that NaN in parameters (A, B, C, dt) propagates correctly."""
-    mixer = Mamba2DMixer(dim=8, state_dim=4, d_conv=3)
+    mixer = Mamba2DMixer(dim=8, state_dim=4, d_conv=3, ssm_version="v1")
 
     batch_size = 1
     seq_len = 8

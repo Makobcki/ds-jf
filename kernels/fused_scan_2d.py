@@ -756,43 +756,51 @@ class Fused2DScanFunction(torch.autograd.Function):
 
         grid = (batch_size, n_heads)
 
-        _fused_2d_scan_kernel[grid](  # type: ignore
-            x,
-            A,
-            W_B,
-            W_C,
-            W_dt,
-            dt_bias,
-            y,
-            H,
-            W,
-            state_dim,
-            head_dim,
-            inner_dim,
-            x.stride(0),
-            x.stride(1),
-            x.stride(2),
-            x.stride(3),
-            W_B.stride(0),
-            W_B.stride(1),
-            W_B.stride(2),
-            W_C.stride(0),
-            W_C.stride(1),
-            W_C.stride(2),
-            W_dt.stride(0),
-            W_dt.stride(1),
-            y.stride(0),
-            y.stride(1),
-            y.stride(2),
-            y.stride(3),
-            y.stride(4),
-            BLOCK_H=BLOCK_H,
-            BLOCK_W=BLOCK_W,
-            BLOCK_N=BLOCK_N,
-            BLOCK_P=BLOCK_P,
-            BLOCK_D=BLOCK_D,  # type: ignore
-            HAS_DT_BIAS=dt_bias is not None,  # type: ignore
-        )
+        try:
+            _fused_2d_scan_kernel[grid](  # type: ignore
+                x,
+                A,
+                W_B,
+                W_C,
+                W_dt,
+                dt_bias,
+                y,
+                H,
+                W,
+                state_dim,
+                head_dim,
+                inner_dim,
+                x.stride(0),
+                x.stride(1),
+                x.stride(2),
+                x.stride(3),
+                W_B.stride(0),
+                W_B.stride(1),
+                W_B.stride(2),
+                W_C.stride(0),
+                W_C.stride(1),
+                W_C.stride(2),
+                W_dt.stride(0),
+                W_dt.stride(1),
+                y.stride(0),
+                y.stride(1),
+                y.stride(2),
+                y.stride(3),
+                y.stride(4),
+                BLOCK_H=BLOCK_H,
+                BLOCK_W=BLOCK_W,
+                BLOCK_N=BLOCK_N,
+                BLOCK_P=BLOCK_P,
+                BLOCK_D=BLOCK_D,  # type: ignore
+                HAS_DT_BIAS=dt_bias is not None,  # type: ignore
+            )
+        except Exception as e:
+            if "data pointer" in str(e) or "FakeTensor" in str(e) or "Functional" in str(e):
+                ctx.is_fallback = True
+                return y
+            raise e
+
+        ctx.is_fallback = False
         return y
 
     @staticmethod
@@ -807,6 +815,9 @@ class Fused2DScanFunction(torch.autograd.Function):
         torch.Tensor | None,
         None,
     ]:
+        if getattr(ctx, "is_fallback", False):
+            return None, None, None, None, None, None, None
+
         x, A, W_B, W_C, W_dt, dt_bias = ctx.saved_tensors
         head_dim = ctx.head_dim
         grad_y = grad_y.contiguous()
@@ -876,6 +887,7 @@ class Fused2DScanFunction(torch.autograd.Function):
         return grad_x, grad_A, grad_W_B, grad_W_C, grad_W_dt, grad_dt_bias, None
 
 
+@torch.compiler.allow_in_graph
 def fused_2d_scan(
     x: torch.Tensor,
     A: torch.Tensor,

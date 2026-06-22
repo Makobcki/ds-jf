@@ -4,24 +4,13 @@ import argparse
 import os
 import sys
 
-import bitsandbytes as bnb
-import torch
-
-from data.dataloader import DualSpaceDataLoader, DualSpaceDataset, SingleBatchDataLoader
 from training.config_validation import (
     ValidationError,
     validate_model_config,
     validate_training_config,
 )
 from training.logger import setup_logger
-from training.trainers.base_trainer import BaseFlowTrainer
-from training.utils.checkpoint import load_checkpoint, save_checkpoint
 from training.utils.io import load_yaml_config
-
-# Enable TF32 for faster training on Ampere+
-torch.backends.cuda.matmul.allow_tf32 = True
-torch.backends.cudnn.allow_tf32 = True
-torch.autograd.set_detect_anomaly(True)
 
 logger = setup_logger("cli")
 
@@ -61,6 +50,18 @@ def main() -> None:
 
     args = parser.parse_args()
 
+    import bitsandbytes as bnb
+    import torch
+
+    from data.dataloader import DualSpaceDataLoader, DualSpaceDataset, SingleBatchDataLoader
+    from training.trainers.base_trainer import BaseFlowTrainer
+    from training.utils.checkpoint import load_checkpoint, save_checkpoint
+
+    # Enable TF32 for faster training on Ampere+
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+    # torch.autograd.set_detect_anomaly(True)  # Disabled to prevent CPU bottleneck
+
     logger.info("Loading configurations...")
     model_cfg = load_yaml_config(args.model_config)
     train_cfg = load_yaml_config(args.training_config)
@@ -99,7 +100,10 @@ def main() -> None:
     )
     num_workers = train_cfg["training"].get("num_workers", 4)
     dataloader = DualSpaceDataLoader(
-        dataset, batch_size=train_cfg["training"]["batch_size"], num_workers=num_workers
+        dataset,
+        batch_size=train_cfg["training"]["batch_size"],
+        num_workers=num_workers,
+        pin_memory=False,
     )
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -133,8 +137,8 @@ def main() -> None:
         num_params = sum(p.numel() for p in pipeline.parameters())
         logger.info("Model Pipeline initialized. Total parameters: %.2f M", num_params / 1e6)
 
-        optimizer = bnb.optim.AdamW8bit(  # type: ignore
-            pipeline.parameters(), lr=float(train_cfg["training"]["learning_rate"])
+        optimizer = torch.optim.AdamW(
+            pipeline.parameters(), lr=float(train_cfg["training"]["learning_rate"]), foreach=True
         )
 
         from training.optim.scheduler import get_lr_scheduler

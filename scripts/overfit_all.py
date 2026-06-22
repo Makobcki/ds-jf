@@ -93,15 +93,14 @@ def main() -> None:
             xt = t_broadcast * x1 + (1 - (1 - sigma_min) * t_broadcast) * x0
             ut = x1 - (1 - sigma_min) * x0
 
-            vt = model(xt, t, cond)
+            # Router loss is now collected in pipeline.compute_loss or we pass it
+            router_losses = []
+
+            vt = model(xt, t, cond, router_losses=router_losses)
+
             loss = mse_loss(vt, ut)
 
-            # Gumbel load balancing router loss if present
-            router_loss = 0.0
-            for block in model.backbone.blocks:
-                if hasattr(block, "router") and hasattr(block.router, "load_balancing_loss"):
-                    router_loss += block.router.load_balancing_loss  # type: ignore
-
+            router_loss = sum(router_losses) if router_losses else 0.0
             total_loss = loss + 0.01 * router_loss
             total_loss.backward()
 

@@ -86,10 +86,10 @@ def quantize_to_fp8(
     if scale is None:
         amax = x.abs().max().float()
         # Guard against all-zero tensors
-        scale = (amax / _FP8_MAX).clamp(min=1e-12)
+        scale = (amax / 448.0).clamp(min=1e-12)
 
     # Scale, clamp to FP8 range, cast
-    x_scaled = (x.float() / scale).clamp(-_FP8_MAX, _FP8_MAX)
+    x_scaled = (x.float() / scale).clamp(-448.0, 448.0)
     x_fp8 = x_scaled.to(fp8_dtype)
 
     return x_fp8, scale
@@ -165,34 +165,59 @@ def fp8_gemm(
 # ---------------------------------------------------------------------------
 
 
+try:
+
+    @torch.library.custom_op("ds_jf::quantize_ste", mutates_args=())
+    def _quantize_ste_op(
+        x: torch.Tensor, fp8_dtype: torch.dtype
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        amax = x.abs().max().float()
+        scale = (amax / 448.0).clamp(min=1e-12)
+        x_scaled = (x.float() / scale).clamp(-448.0, 448.0)
+        return x_scaled.to(fp8_dtype), scale
+
+    @_quantize_ste_op.register_fake
+    def _quantize_ste_fake(
+        x: torch.Tensor, fp8_dtype: torch.dtype
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        return torch.empty_like(x, dtype=fp8_dtype), torch.empty(
+            (), dtype=torch.float32, device=x.device
+        )
+
+    def _quantize_ste_backward(
+        ctx: typing.Any, grad_fp8: torch.Tensor, grad_scale: torch.Tensor
+    ) -> tuple[torch.Tensor, None]:
+        scale = ctx.saved_tensors[0]
+        grad_x = (
+            grad_fp8.to(torch.float32)
+            .mul(scale)
+            .to(grad_fp8.dtype if grad_fp8.dtype != _FP8_DTYPE else torch.float32)
+        )
+        return grad_x, None
+
+    _quantize_ste_op.register_autograd(
+        _quantize_ste_backward,  # type: ignore
+        setup_context=lambda ctx, inputs, output: ctx.save_for_backward(output[1]),
+    )
+    HAS_CUSTOM_OP = True
+except Exception:
+    HAS_CUSTOM_OP = False
+
+
 class _StraightThroughQuantize(torch.autograd.Function):
-    """Applies FP8 quantization in the forward pass with STE in the backward pass.
-
-    The Straight-Through Estimator passes gradients through quantization
-    unchanged (as if quantization were the identity function). This allows
-    standard gradient-based training even with integer/FP8 weights.
-    """
-
     @staticmethod
     def forward(
-        ctx: typing.Any,
-        x: torch.Tensor,
-        fp8_dtype: torch.dtype,
+        ctx: typing.Any, x: torch.Tensor, fp8_dtype: torch.dtype
     ) -> tuple[torch.Tensor, torch.Tensor]:
         x_fp8, scale = quantize_to_fp8(x, fp8_dtype=fp8_dtype)
         ctx.save_for_backward(scale)
-        ctx.input_shape = x.shape
         return x_fp8, scale
 
     @staticmethod
     def backward(
-        ctx: typing.Any,
-        grad_fp8: torch.Tensor,
-        grad_scale: torch.Tensor,
+        ctx: typing.Any, grad_fp8: torch.Tensor, grad_scale: torch.Tensor
     ) -> tuple[torch.Tensor, None]:
-        # STE: pass gradient as-is (treat quantization as identity)
         (scale,) = ctx.saved_tensors
-        # Dequantize grad_fp8 to recover original-dtype gradients
         grad_x = (
             grad_fp8.to(torch.float32)
             .mul(scale)
@@ -205,18 +230,8 @@ def quantize_to_fp8_ste(
     x: torch.Tensor,
     fp8_dtype: torch.dtype = _FP8_DTYPE,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """FP8 quantization with Straight-Through Estimator for training.
-
-    In the forward pass: x → FP8 (quantized).
-    In the backward pass: gradient passes through unchanged (STE).
-
-    Args:
-        x: Float input tensor.
-        fp8_dtype: Target FP8 dtype.
-
-    Returns:
-        Tuple of (x_fp8, scale).
-    """
+    if HAS_CUSTOM_OP:
+        return _quantize_ste_op(x, fp8_dtype)
     return _StraightThroughQuantize.apply(x, fp8_dtype)
 
 
@@ -276,7 +291,7 @@ class _FP8LinearFunction(torch.autograd.Function):
 # ---------------------------------------------------------------------------
 
 
-@torch.compiler.disable
+@torch.compiler.allow_in_graph
 def dynamic_fp8_linear(
     x: torch.Tensor,
     weight: torch.Tensor,

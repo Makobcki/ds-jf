@@ -18,7 +18,7 @@ class DummyNetwork(nn.Module):
 
         # Backbone block
         blocks_list = []
-        for i in range(3):
+        for _ in range(3):
             blocks_list.append(
                 nn.ModuleDict(
                     {

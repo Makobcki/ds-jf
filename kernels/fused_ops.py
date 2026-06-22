@@ -1,7 +1,6 @@
 """Custom OpenAI Triton kernels for weight dequantization, GEMM, and activation fusion."""
 
 import logging
-import time
 import typing
 from collections.abc import Callable
 from typing import Any
@@ -442,15 +441,12 @@ class FusedDequantGemmFunction(torch.autograd.Function):
         )
 
         start_event = None
-        end_event = None
-        start_time = 0.0
 
         if activations_flat.is_cuda:
             start_event = torch.cuda.Event(enable_timing=True)
-            end_event = torch.cuda.Event(enable_timing=True)
             start_event.record()
         else:
-            start_time = time.perf_counter()
+            pass
 
         out = None
 
@@ -521,19 +517,8 @@ class FusedDequantGemmFunction(torch.autograd.Function):
             elif activation == "relu":
                 out = torch.nn.functional.relu(out)
 
-        # Logging latency and memory consumption
-        if activations_flat.is_cuda and start_event is not None and end_event is not None:
-            end_event.record()
-            torch.cuda.synchronize()
-            latency_ms = start_event.elapsed_time(end_event)
-            mem_allocated = torch.cuda.max_memory_allocated(device)
-            _log_benchmark("forward", latency_ms, mem_allocated)
-        else:
-            latency_ms = (time.perf_counter() - start_time) * 1000.0
-            _log_benchmark("forward", latency_ms, 0)
-
         if len(orig_shape) != 2:
-            out = out.reshape(*orig_shape[:-1], N)
+            out = out.reshape(*orig_shape[:-1], N).clone()
 
         return out
 
@@ -568,15 +553,12 @@ class FusedDequantGemmFunction(torch.autograd.Function):
         )
 
         start_event = None
-        end_event = None
-        start_time = 0.0
 
         if grad_output_flat.is_cuda:
             start_event = torch.cuda.Event(enable_timing=True)
-            end_event = torch.cuda.Event(enable_timing=True)
             start_event.record()
         else:
-            start_time = time.perf_counter()
+            pass
 
         grad_weights = None
         grad_activations = None
@@ -721,23 +703,13 @@ class FusedDequantGemmFunction(torch.autograd.Function):
                 else:
                     grad_scales = grad_dequant * weights.to(activations_flat.dtype)
 
-        # Logging latency and memory consumption
-        if grad_output_flat.is_cuda and start_event is not None and end_event is not None:
-            end_event.record()
-            torch.cuda.synchronize()
-            latency_ms = start_event.elapsed_time(end_event)
-            mem_allocated = torch.cuda.max_memory_allocated(device)
-            _log_benchmark("backward", latency_ms, mem_allocated)
-        else:
-            latency_ms = (time.perf_counter() - start_time) * 1000.0
-            _log_benchmark("backward", latency_ms, 0)
-
         if len(orig_shape) != 2:
             grad_activations = grad_activations.reshape(*orig_shape)
 
         return grad_weights, grad_activations, grad_scales, None, None
 
 
+@torch.compiler.allow_in_graph
 def fused_dequant_gemm(
     weights: torch.Tensor,
     activations: torch.Tensor,
@@ -1206,7 +1178,7 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                 ctx.save_for_backward(x, scale, shift, gate, mean, rstd, weight, bias)
                 ctx.use_triton = True
                 ctx.has_gemm = weight is not None
-                return out_flat.view(*out_shape)
+                return out_flat.view(*out_shape).clone()
             except Exception as e:
                 logger.warning(f"Triton AdaLN fwd failed: {e}. Falling back to PyTorch.")
                 use_triton = False
@@ -1356,18 +1328,28 @@ class FusedAdaLNZeroFunction(torch.autograd.Function):
                 if weight_ is not None:
                     out = torch.nn.functional.linear(out, weight_, bias_)
 
-                out.backward(grad_output)
-            return (
-                x_.grad,
-                scale_.grad,
-                shift_.grad,
-                gate_.grad if gate_ is not None else None,
-                weight_.grad if weight_ is not None else None,
-                bias_.grad if bias_ is not None else None,
-            )
+                inputs = [x_, scale_, shift_]
+                if gate_ is not None:
+                    inputs.append(gate_)
+                if weight_ is not None:
+                    inputs.append(weight_)
+                if bias_ is not None:
+                    inputs.append(bias_)
+
+                grads = torch.autograd.grad(out, inputs, grad_outputs=grad_output)
+
+                gx, gs, gsh = grads[0], grads[1], grads[2]
+                idx = 3
+                gg = grads[idx] if gate_ is not None else None
+                idx += 1 if gate_ is not None else 0
+                gw = grads[idx] if weight_ is not None else None
+                idx += 1 if weight_ is not None else 0
+                gb = grads[idx] if bias_ is not None else None
+
+            return gx, gs, gsh, gg, gw, gb
 
 
-@torch.compiler.disable
+@torch.compiler.allow_in_graph
 def fused_adaln_zero_mamba_first_layer(
     x: torch.Tensor,
     scale: torch.Tensor,

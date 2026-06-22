@@ -204,10 +204,14 @@ class QuantizedLinear(nn.Module):
         if getattr(self, "use_nvfp4", False):
             # In training mode, repack weights to ensure gradients are fresh
             if self.training:
-                current_version = self.weight._version
-                if getattr(self, "_last_weight_version", -1) != current_version:
+                if torch.compiler.is_compiling():
+                    # Dynamo cannot trace `_version`. Just pack.
                     self._pack_weights()
-                    self._last_weight_version = current_version
+                else:
+                    current_version = self.weight._version
+                    if getattr(self, "_last_weight_version", -1) != current_version:
+                        self._pack_weights()
+                        self._last_weight_version = current_version
 
             # Compute via fused NVFP4 Triton kernel
             out = fused_dequant_gemm(

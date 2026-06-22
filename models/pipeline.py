@@ -483,12 +483,17 @@ class DSJFPipeline(nn.Module):
         else:
             # Input is already latents
             x1 = images
-            quant_loss = torch.tensor(0.0, device=images.device, dtype=images.dtype)
+            quant_loss = torch.zeros((), device=images.device, dtype=images.dtype)
             sem_feats = None
 
         # 2. Sample noise
+        # Collect Load Balancing Loss from routers
+        router_losses = []
+
         # Let CFM handle x0 sampling with the given seed
-        flow_loss = self.cfm.compute_loss(self.backbone, x1, None, text_embeddings, seed=seed)
+        flow_loss = self.cfm.compute_loss(
+            self.backbone, x1, None, text_embeddings, seed=seed, router_losses=router_losses
+        )
 
         # 4. Semantic Alignment Loss (Contrastive CLIP loss)
         assert text_embeddings is not None
@@ -505,20 +510,11 @@ class DSJFPipeline(nn.Module):
                 )
             contrastive_loss = self.contrastive_loss_module(sem_feats, text_embeddings)
         else:
-            contrastive_loss = torch.tensor(0.0, device=images.device, dtype=images.dtype)
+            contrastive_loss = torch.zeros((), device=images.device, dtype=images.dtype)
 
-        # Collect Load Balancing Loss from routers
-        router_loss = torch.tensor(0.0, device=x1.device, dtype=x1.dtype)
-
-        # Unwrap DualSpaceJambaFlow to get to Jamba2DBackbone where blocks are defined
-        inner_backbone = self.backbone
-        if hasattr(inner_backbone, "backbone"):
-            inner_backbone = inner_backbone.backbone
-
-        if hasattr(inner_backbone, "blocks"):
-            for block in inner_backbone.blocks:  # type: ignore
-                if hasattr(block, "router"):
-                    router_loss += getattr(block.router, "load_balancing_loss", 0.0)
+        router_loss = torch.zeros((), device=x1.device, dtype=x1.dtype)
+        for r_loss in router_losses:
+            router_loss = router_loss + r_loss
 
         # 5. Combined loss
         total_loss = flow_loss + 0.02 * quant_loss + contrastive_loss + 0.01 * router_loss

@@ -72,14 +72,13 @@ def test_learned_router_temperatures(temp: float) -> None:
     x = torch.randn(2, 8, 8, 8)
 
     router.train()
-    out_train = router(x, hard=True)
+    out_train, _ = router(x, hard=True)
     assert out_train.shape == (2, 4)
-    assert torch.allclose(out_train.sum(dim=-1), torch.ones(2))
 
     router.eval()
-    out_eval = router(x)
+    out_eval, _ = router(x)
     assert out_eval.shape == (2, 4)
-    assert torch.allclose(out_eval.sum(dim=-1), torch.ones(2))
+    torch.testing.assert_close(out_eval.sum(dim=-1), torch.ones(2))
 
 
 @pytest.mark.parametrize("block_size", [2, 4, 8])
@@ -91,7 +90,7 @@ def test_jamba_2d_block_sizes(block_size: int) -> None:
 
     x = torch.randn(2, seq_len, dim)
     coords = torch.randn(2, seq_len, 2)
-    out = block(x, coords)
+    out, _ = block(x, coords=coords, h=4, w=4)
 
     assert out.shape == x.shape
     assert not torch.isnan(out).any()

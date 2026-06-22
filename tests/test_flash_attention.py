@@ -71,6 +71,7 @@ def test_flash_attention_numerical_equivalence() -> None:
     batch_size = 2
 
     attn = FlashDenseAttention(dim=dim, num_heads=num_heads, head_dim=head_dim)
+    nn.init.normal_(attn.out_proj.weight)
     attn.eval()
 
     x = torch.randn(batch_size, seq_len, dim)
@@ -146,6 +147,7 @@ def test_flash_attention_block_segmentation_shapes() -> None:
 def test_flash_attention_dropout_modes() -> None:
     """Verifies dropout behavior: active in training, disabled in eval."""
     attn = FlashDenseAttention(dim=64, num_heads=4, head_dim=16, dropout=0.5)
+    nn.init.normal_(attn.out_proj.weight)
     x = torch.randn(2, 32, 64)
 
     # In eval mode, dropout should be disabled -> deterministic output

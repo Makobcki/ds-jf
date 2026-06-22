@@ -36,12 +36,7 @@ def apply_droppath(
             return x + fn(x, **batch_kwargs, **static_kwargs)
 
         x_active = x[mask]
-        active_kwargs = {}
-        for k, v in batch_kwargs.items():
-            if v is not None:
-                active_kwargs[k] = v[mask]
-            else:
-                active_kwargs[k] = None
+        active_kwargs = {k: (v[mask] if v is not None else None) for k, v in batch_kwargs.items()}
 
         out_active = fn(x_active, **active_kwargs, **static_kwargs)
 

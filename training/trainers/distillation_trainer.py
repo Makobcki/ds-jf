@@ -327,12 +327,14 @@ class DistillationTrainer:
             if (step_idx + 1) % self.gradient_accumulation_steps == 0:
                 try:
                     from training.utils.topology import get_cp_group
+
                     cp_group = get_cp_group()
                 except ImportError:
                     cp_group = None
 
                 if cp_group is not None:
                     import torch.distributed as dist
+
                     for param in self.student.parameters():
                         if param.grad is not None:
                             dist.all_reduce(param.grad, group=cp_group)
@@ -404,12 +406,14 @@ class DistillationTrainer:
         if remaining != 0:
             try:
                 from training.utils.topology import get_cp_group
+
                 cp_group = get_cp_group()
             except ImportError:
                 cp_group = None
 
             if cp_group is not None:
                 import torch.distributed as dist
+
                 for param in self.student.parameters():
                     if param.grad is not None:
                         dist.all_reduce(param.grad, group=cp_group)

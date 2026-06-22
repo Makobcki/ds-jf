@@ -2,7 +2,7 @@ training:
   learning_rate: 2.0e-4
   warmup_percentage: 0.1
   batch_size: 4
-  num_workers: 8
+  num_workers: 0
   num_epochs: 8
   precision: "bf16"
   grad_clip: 1.0
@@ -11,7 +11,7 @@ training:
   logging:
     log_interval: 1
     profiler:
-      enabled: false
+      enabled: true
       wait: 1
       warmup: 1
       active: 2
@@ -22,7 +22,7 @@ training:
     path_type: "linear"  # Straight-line ODE trajectory
 
   overfitting:
-    steps: 100
+    steps: 500
 
   ema:
     decay: 0.9999
@@ -30,7 +30,7 @@ training:
 
   distillation:
     teacher_model_path: "checkpoints/teacher_flow_matching"
-    teacher_steps: 50
+    teacher_steps: 500
     num_steps: 4  # Target few-step student inference steps
     adversarial_weight: 0.1
     perceptual_weight: 0.5
