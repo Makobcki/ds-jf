@@ -10,7 +10,7 @@ import torch.profiler
 from torch.utils.data import DataLoader
 
 from models.flow.flow_matching import HeunODESolver
-from training.logger import setup_logger
+from training.logger import console, setup_logger
 from training.losses.adversarial import PatchDiscriminatorLoss
 from training.losses.reward import RewardLoss
 
@@ -408,29 +408,37 @@ class DistillationTrainer:
                     self._ema_step_time = 0.9 * self._ema_step_time + 0.1 * step_time
 
                 eta_str = ""
-                total_steps_str = ""
+                percentage = 0.0
+                total_microbatch = "?"
+                total_steps_display = "?"
+
                 if self.total_steps is not None:
-                    total_steps_str = f"/{self.total_steps}"
-                    remaining = max(0, self.total_steps - self.global_step)
-                    eta_seconds = remaining * self._ema_step_time
+                    total_steps_display = str(self.total_steps)
+                    total_microbatch_val = self.total_steps * self.gradient_accumulation_steps
+                    total_microbatch = str(total_microbatch_val)
+                    remaining_micro_steps = max(0, total_microbatch_val - self._micro_step)
+                    eta_seconds = remaining_micro_steps * self._ema_step_time
                     import datetime
 
-                    eta_str = f" | eta={datetime.timedelta(seconds=int(eta_seconds))}"
+                    eta_str = str(datetime.timedelta(seconds=int(eta_seconds)))
+                    percentage = (
+                        min(100.0, (self._micro_step / total_microbatch_val) * 100)
+                        if total_microbatch_val > 0
+                        else 0.0
+                    )
 
                 # Micro-batch loss for real-time logging
                 mb_g_loss = metrics["g_loss"].item()
                 mb_d_loss = metrics["d_loss"].item()
+                lr_val = self.optimizer_g.param_groups[0]["lr"]
 
-                logger.info(
-                    "Step %d (Micro %d)%s | g_loss=%.4f | d_loss=%.4f | lr=%.2e | step_time=%.3fs%s",
-                    self.global_step,
-                    self._micro_step,
-                    total_steps_str,
-                    mb_g_loss,
-                    mb_d_loss,
-                    self.optimizer_g.param_groups[0]["lr"],
-                    step_time,
-                    eta_str,
+                console.print(
+                    f"[bold cyan]{percentage:.1f}%[/] [dim]│[/] [bold]Step[/] [cyan]{self.global_step}[/] "
+                    f"([blue]{self._micro_step}[/]/[blue]{total_microbatch}[/]) / [cyan]{total_steps_display}[/] [dim]│[/] "
+                    f"[bold]Loss[/] [bold red]{mb_g_loss:.4f} / {mb_d_loss:.4f}[/] [dim]│[/] "
+                    f"[bold]Lr[/] [bold yellow]{lr_val:.2e}[/] [dim]│[/] "
+                    f"[bold]Step time[/] [bold green]{step_time:.3f}s[/] [dim]│[/] "
+                    f"[bold]ETA[/] [bold magenta]{eta_str}[/]"
                 )
 
                 if self.writer is not None:
