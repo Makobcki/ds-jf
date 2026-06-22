@@ -538,7 +538,9 @@ def _fused_dequant_gemm_backward(
         and activation == "none"
     )
 
+    grad_weights = None
     grad_activations = None
+    grad_scales = None
 
     if use_triton:
         try:
