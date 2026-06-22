@@ -2,7 +2,9 @@
 
 import argparse
 import os
+import signal
 import sys
+from typing import Any
 
 from training.config_validation import (
     ValidationError,
@@ -13,6 +15,21 @@ from training.logger import setup_logger
 from training.utils.io import load_yaml_config
 
 logger = setup_logger("cli")
+
+should_stop = False
+trainer_instance = None
+
+
+def signal_handler(sig: int, frame: Any) -> None:
+    global should_stop, trainer_instance
+    logger.info(f"Received signal {sig}. Gracefully stopping after current step...")
+    should_stop = True
+    if trainer_instance is not None:
+        trainer_instance.should_stop = True
+
+
+signal.signal(signal.SIGINT, signal_handler)
+signal.signal(signal.SIGTERM, signal_handler)
 
 
 def main() -> None:
@@ -112,6 +129,9 @@ def main() -> None:
     num_epochs = train_cfg["training"].get("num_epochs", 10)
     grad_clip = float(train_cfg["training"].get("grad_clip", 1.0))
     grad_accum = train_cfg["training"].get("gradient_accumulation_steps", 1)
+    tensorboard_dir = (
+        train_cfg["training"].get("logging", {}).get("tensorboard_dir", f"runs/{args.mode}")
+    )
 
     is_overfit = args.mode == "overfit"
     if is_overfit:
@@ -187,7 +207,11 @@ def main() -> None:
             log_interval=train_cfg["training"].get("logging", {}).get("log_interval", 10),
             profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
             total_steps=num_training_steps,
+            tensorboard_dir=tensorboard_dir,
         )
+
+        global trainer_instance
+        trainer_instance = trainer
 
         if args.resume:
             trainer.global_step = ckpt_info.get("global_step", 0)
@@ -244,6 +268,11 @@ def main() -> None:
                 )
                 logger.info("Saved checkpoint to %s", checkpoint_path)
 
+            global should_stop
+            if should_stop:
+                logger.info("Training interrupted by signal. Checkpoint saved. Exiting.")
+                break
+
         if is_overfit and overfit_batch is not None:
             logger.info("Overfit mode: generating images for the microbatch...")
             pipeline.eval()
@@ -274,6 +303,9 @@ def main() -> None:
                 value_range=(-1, 1),
             )
             logger.info("Saved overfit images to overfit_output/")
+
+        if trainer.writer is not None:
+            trainer.writer.close()
 
     elif args.mode == "distillation":
         logger.info("Building Jamba-2D model backbones for distillation...")
@@ -392,7 +424,11 @@ def main() -> None:
             teacher_steps=dist_cfg.get("teacher_steps", 50),
             profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
             total_steps=num_training_steps,
+            tensorboard_dir=tensorboard_dir,
         )
+
+        global trainer_instance
+        trainer_instance = trainer
 
         logger.info("Starting Distillation training loop for %d epochs...", num_epochs)
         for epoch in range(num_epochs):
@@ -409,6 +445,14 @@ def main() -> None:
             checkpoint_path = os.path.join(checkpoint_dir, f"student_epoch_{epoch + 1}.pt")
             torch.save(model.state_dict(), checkpoint_path)
             logger.info("Saved student checkpoint to %s", checkpoint_path)
+
+            global should_stop
+            if should_stop:
+                logger.info("Training interrupted by signal. Checkpoint saved. Exiting.")
+                break
+
+        if trainer.writer is not None:
+            trainer.writer.close()
 
     logger.info("Training finished successfully.")
     sys.exit(0)

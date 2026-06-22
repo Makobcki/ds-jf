@@ -36,6 +36,7 @@ class BaseFlowTrainer:
         log_interval: int = 10,
         profiler_cfg: dict | None = None,
         total_steps: int | None = None,
+        tensorboard_dir: str | None = None,
     ) -> None:
         """Initializes the BaseFlowTrainer.
 
@@ -52,6 +53,7 @@ class BaseFlowTrainer:
             log_interval: Log training metrics every N steps.
             profiler_cfg: Configuration dictionary for torch.profiler.
             total_steps: Total number of training steps for ETA calculation.
+            tensorboard_dir: Directory to save TensorBoard logs.
         """
         self.pipeline = pipeline
         self.grad_clip = grad_clip
@@ -61,11 +63,18 @@ class BaseFlowTrainer:
         self.log_interval = log_interval
         self.global_step = 0
         self.total_steps = total_steps
+        self.should_stop = False
         self.is_overfit = False
         self._ema_step_time = None
         self._ema_loss: float | None = None
         self.profiler_cfg = profiler_cfg or {}
         self.profiler = None
+        self.writer = None
+
+        if tensorboard_dir is not None:
+            from torch.utils.tensorboard import SummaryWriter
+
+            self.writer = SummaryWriter(log_dir=tensorboard_dir)
 
         if self.profiler_cfg.get("enabled", False):
 
@@ -194,6 +203,10 @@ class BaseFlowTrainer:
         step_start_time = time.perf_counter()
 
         for step_idx, batch in enumerate(self.dataloader):
+            if getattr(self, "should_stop", False):
+                logger.info("Graceful stop requested. Breaking epoch loop.")
+                break
+
             losses = self._compute_step_loss(batch, model_dtype)
             loss = losses["total_loss"] / self.gradient_accumulation_steps
             loss.backward()
@@ -264,6 +277,15 @@ class BaseFlowTrainer:
                         eta_str,
                     )
 
+                    if self.writer is not None:
+                        self.writer.add_scalar("Loss/train", avg, self.global_step)
+                        self.writer.add_scalar(
+                            "LearningRate", self.optimizer.param_groups[0]["lr"], self.global_step
+                        )
+                        for k, v in losses.items():
+                            if k != "total_loss":
+                                self.writer.add_scalar(f"Loss/{k}", v.item(), self.global_step)
+
                 total_loss += float(accum_loss)
                 accum_loss = 0.0
                 num_batches += 1
@@ -274,7 +296,9 @@ class BaseFlowTrainer:
                 step_start_time = time.perf_counter()
 
         # Handle remaining accumulated gradients
-        remaining = len(self.dataloader) % self.gradient_accumulation_steps
+        remaining = (
+            (step_idx + 1) % self.gradient_accumulation_steps if "step_idx" in locals() else 0
+        )
         if remaining != 0:
             try:
                 from training.utils.topology import get_cp_group

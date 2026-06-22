@@ -50,6 +50,7 @@ class DistillationTrainer:
         teacher_steps: int = 50,
         profiler_cfg: dict | None = None,
         total_steps: int | None = None,
+        tensorboard_dir: str | None = None,
     ) -> None:
         """Initializes the DistillationTrainer."""
         self.student_pipeline = student_pipeline
@@ -88,9 +89,16 @@ class DistillationTrainer:
         self.teacher_steps = teacher_steps
         self.global_step = 0
         self.total_steps = total_steps
+        self.should_stop = False
         self._ema_step_time = None
         self.profiler_cfg = profiler_cfg or {}
         self.profiler = None
+        self.writer = None
+
+        if tensorboard_dir is not None:
+            from torch.utils.tensorboard import SummaryWriter
+
+            self.writer = SummaryWriter(log_dir=tensorboard_dir)
 
         if self.profiler_cfg.get("enabled", False):
 
@@ -195,7 +203,7 @@ class DistillationTrainer:
         self,
         batch: dict[str, Any],
         model_dtype: torch.dtype,
-    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, float]]:
+    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]:
         """Computes generator and discriminator losses for a single micro-batch.
 
         Returns:
@@ -311,6 +319,10 @@ class DistillationTrainer:
         step_start_time = time.perf_counter()
 
         for step_idx, batch in enumerate(self.dataloader):
+            if getattr(self, "should_stop", False):
+                logger.info("Graceful stop requested. Breaking epoch loop.")
+                break
+
             d_loss, g_loss, metrics = self._compute_step_losses(batch, model_dtype)
 
             # Scale losses for accumulation
@@ -390,6 +402,16 @@ class DistillationTrainer:
                         eta_str,
                     )
 
+                    if self.writer is not None:
+                        self.writer.add_scalar("Loss/G", avg_g, self.global_step)
+                        self.writer.add_scalar("Loss/D", avg_d, self.global_step)
+                        self.writer.add_scalar(
+                            "LearningRate", self.optimizer_g.param_groups[0]["lr"], self.global_step
+                        )
+                        for k, v in metrics.items():
+                            if k not in ("g_loss", "d_loss"):
+                                self.writer.add_scalar(f"Loss/{k}", v.item(), self.global_step)
+
                 total_g_loss += float(accum_g_loss)
                 total_d_loss += float(accum_d_loss)
                 accum_g_loss = 0.0
@@ -402,7 +424,9 @@ class DistillationTrainer:
                 step_start_time = time.perf_counter()
 
         # Handle remaining accumulated gradients
-        remaining = len(self.dataloader) % self.gradient_accumulation_steps
+        remaining = (
+            (step_idx + 1) % self.gradient_accumulation_steps if "step_idx" in locals() else 0
+        )
         if remaining != 0:
             try:
                 from training.utils.topology import get_cp_group
