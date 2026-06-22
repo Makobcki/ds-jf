@@ -239,7 +239,7 @@ class BaseFlowTrainer:
                         self.model.parameters(), self.grad_clip, foreach=True
                     )
                     if self.writer is not None:
-                        self.writer.add_scalar("Stats/GradNorm", float(grad_norm), self.global_step)
+                        self.writer.add_scalar("Stats/GradNorm", grad_norm.item(), self.global_step)
                 self.optimizer.step()
                 self.optimizer.zero_grad(set_to_none=True)
 
@@ -312,7 +312,7 @@ class BaseFlowTrainer:
                     )
                     for k, v in losses.items():
                         if k != "total_loss":
-                            self.writer.add_scalar(f"Loss/micro_{k}", float(v), self._micro_step)
+                            self.writer.add_scalar(f"Loss/micro_{k}", v.item(), self._micro_step)
 
                     if torch.cuda.is_available():
                         self.writer.add_scalar(

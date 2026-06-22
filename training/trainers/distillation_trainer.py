@@ -370,10 +370,10 @@ class DistillationTrainer:
                     )
                     if self.writer is not None:
                         self.writer.add_scalar(
-                            "Stats/GradNorm_D", float(grad_norm_d), self.global_step
+                            "Stats/GradNorm_D", grad_norm_d.item(), self.global_step
                         )
                         self.writer.add_scalar(
-                            "Stats/GradNorm_G", float(grad_norm_g), self.global_step
+                            "Stats/GradNorm_G", grad_norm_g.item(), self.global_step
                         )
 
                 self.optimizer_d.step()
@@ -449,7 +449,7 @@ class DistillationTrainer:
                     )
                     for k, v in metrics.items():
                         if k not in ("g_loss", "d_loss"):
-                            self.writer.add_scalar(f"Loss/micro_{k}", float(v), self._micro_step)
+                            self.writer.add_scalar(f"Loss/micro_{k}", v.item(), self._micro_step)
 
                     if torch.cuda.is_available():
                         self.writer.add_scalar(
