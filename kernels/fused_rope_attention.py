@@ -1,5 +1,12 @@
 # pyright: ignore[reportArgumentType]
 # ruff: noqa: ANN001, ANN201, ANN202, ANN205, I001
+import math
+import typing
+
+import torch
+import triton
+import triton.language as tl  # type: ignore
+
 """Fused 2D-RoPE and FlashAttention Triton kernel.
 
 # ruff: noqa: ANN001, ANN201, ANN202, ANN205, I001
@@ -7,12 +14,6 @@ Implements Flash Attention with in-SRAM 2D-RoPE rotary embeddings,
 removing the HBM roundtrip for Q and K modification.
 Fallback for backward pass uses PyTorch's SDPA backend.
 """
-
-import math
-
-import torch
-import triton
-import triton.language as tl  # type: ignore
 
 
 @triton.jit
@@ -203,123 +204,135 @@ def fused_rope_attention_fallback(
     )
 
 
-class FusedRoPEAttentionFunc(torch.autograd.Function):
-    @staticmethod
-    def forward(
-        ctx,
-        q: torch.Tensor,
-        k: torch.Tensor,
-        v: torch.Tensor,
-        freqs_cos: torch.Tensor,
-        freqs_sin: torch.Tensor,
-    ) -> torch.Tensor:
-        # freqs are expected to be (batch, seq, head_dim)
-        # We need to unsqueeze them for the kernel if needed, or pass directly
-        # The Python code expects shape (batch, 1, seq_len, head_dim) for RoPE
-        # if they aren't unsqueezed, we unsqueeze them
-        if freqs_cos.dim() == 3:
-            freqs_cos_kernel = freqs_cos.unsqueeze(1)
-            freqs_sin_kernel = freqs_sin.unsqueeze(1)
+@torch.library.custom_op("ds_jf::fused_rope_attention_op", mutates_args=())
+def fused_rope_attention_op(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    freqs_cos: torch.Tensor,
+    freqs_sin: torch.Tensor,
+) -> torch.Tensor:
+    if freqs_cos.dim() == 3:
+        freqs_cos_kernel = freqs_cos.unsqueeze(1)
+        freqs_sin_kernel = freqs_sin.unsqueeze(1)
+    else:
+        freqs_cos_kernel = freqs_cos
+        freqs_sin_kernel = freqs_sin
+
+    Z, H, N_CTX, HEAD_DIM = q.shape
+    sm_scale = 1.0 / math.sqrt(HEAD_DIM)
+    out = torch.empty_like(q)
+    BLOCK_M = 64
+    BLOCK_N = 32
+    grid = (triton.cdiv(N_CTX, BLOCK_M), Z * H)
+
+    stride_cos_z = freqs_cos_kernel.stride(0)
+    stride_cos_h = freqs_cos_kernel.stride(1) if freqs_cos_kernel.shape[1] > 1 else 0
+    stride_cos_m = freqs_cos_kernel.stride(2)
+    stride_cos_d = freqs_cos_kernel.stride(3)
+
+    stride_sin_z = freqs_sin_kernel.stride(0)
+    stride_sin_h = freqs_sin_kernel.stride(1) if freqs_sin_kernel.shape[1] > 1 else 0
+    stride_sin_m = freqs_sin_kernel.stride(2)
+    stride_sin_d = freqs_sin_kernel.stride(3)
+
+    try:
+        _fused_rope_attn_fwd_kernel[grid](
+            q,
+            k,
+            v,
+            sm_scale,
+            freqs_cos_kernel,
+            freqs_sin_kernel,
+            out,
+            q.stride(0),
+            q.stride(1),
+            q.stride(2),
+            q.stride(3),
+            k.stride(0),
+            k.stride(1),
+            k.stride(2),
+            k.stride(3),
+            v.stride(0),
+            v.stride(1),
+            v.stride(2),
+            v.stride(3),
+            out.stride(0),
+            out.stride(1),
+            out.stride(2),
+            out.stride(3),
+            stride_cos_z,
+            stride_cos_h,
+            stride_cos_m,
+            stride_cos_d,
+            stride_sin_z,
+            stride_sin_h,
+            stride_sin_m,
+            stride_sin_d,
+            Z,
+            H,
+            N_CTX,
+            BLOCK_M=BLOCK_M,
+            BLOCK_N=BLOCK_N,  # pyright: ignore
+            HEAD_DIM=HEAD_DIM,
+            HEAD_DIM_HALF=HEAD_DIM // 2,  # pyright: ignore
+        )
+    except Exception as e:
+        if "data pointer" in str(e) or "FakeTensor" in str(e) or "Functional" in str(e):
+            pass  # allow fake tensor pass
         else:
-            freqs_cos_kernel = freqs_cos
-            freqs_sin_kernel = freqs_sin
-
-        Z, H, N_CTX, HEAD_DIM = q.shape
-        sm_scale = 1.0 / math.sqrt(HEAD_DIM)
-        out = torch.empty_like(q)
-        BLOCK_M = 64
-        BLOCK_N = 32
-        grid = (triton.cdiv(N_CTX, BLOCK_M), Z * H)
-
-        # Calculate strides dynamically
-        stride_cos_z = freqs_cos_kernel.stride(0)
-        stride_cos_h = freqs_cos_kernel.stride(1) if freqs_cos_kernel.shape[1] > 1 else 0
-        stride_cos_m = freqs_cos_kernel.stride(2)
-        stride_cos_d = freqs_cos_kernel.stride(3)
-
-        stride_sin_z = freqs_sin_kernel.stride(0)
-        stride_sin_h = freqs_sin_kernel.stride(1) if freqs_sin_kernel.shape[1] > 1 else 0
-        stride_sin_m = freqs_sin_kernel.stride(2)
-        stride_sin_d = freqs_sin_kernel.stride(3)
-
-        try:
-            _fused_rope_attn_fwd_kernel[grid](
-                q,
-                k,
-                v,
-                sm_scale,
-                freqs_cos_kernel,
-                freqs_sin_kernel,
-                out,
-                q.stride(0),
-                q.stride(1),
-                q.stride(2),
-                q.stride(3),
-                k.stride(0),
-                k.stride(1),
-                k.stride(2),
-                k.stride(3),
-                v.stride(0),
-                v.stride(1),
-                v.stride(2),
-                v.stride(3),
-                out.stride(0),
-                out.stride(1),
-                out.stride(2),
-                out.stride(3),
-                stride_cos_z,
-                stride_cos_h,
-                stride_cos_m,
-                stride_cos_d,
-                stride_sin_z,
-                stride_sin_h,
-                stride_sin_m,
-                stride_sin_d,
-                Z,
-                H,
-                N_CTX,
-                BLOCK_M=BLOCK_M,  # pyright: ignore
-                BLOCK_N=BLOCK_N,  # pyright: ignore
-                HEAD_DIM=HEAD_DIM,  # pyright: ignore
-                HEAD_DIM_HALF=HEAD_DIM // 2,  # pyright: ignore
-            )
-
-        except Exception as e:
-            if "data pointer" in str(e) or "FakeTensor" in str(e) or "Functional" in str(e):
-                ctx.is_fallback = True
-                return torch.empty_like(q)
             raise e
 
-        ctx.is_fallback = False
-        ctx.save_for_backward(q, k, v, freqs_cos, freqs_sin)
-        return out
+    return out
 
-    @staticmethod
-    def backward(ctx, grad_output):
-        if getattr(ctx, "is_fallback", False):
-            return None, None, None, None, None
-        q, k, v, freqs_cos, freqs_sin = ctx.saved_tensors
-        from models.modules.attention import apply_rotary_emb
 
+@fused_rope_attention_op.register_fake
+def _fused_rope_attention_fake(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    freqs_cos: torch.Tensor,
+    freqs_sin: torch.Tensor,
+) -> torch.Tensor:
+    return torch.empty_like(q)
+
+
+def _fused_rope_attention_backward(
+    ctx: typing.Any, grad_output: torch.Tensor
+) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, None, None]:
+    q, k, v, freqs_cos, freqs_sin = ctx.saved_tensors
+    from models.modules.attention import apply_rotary_emb
+
+    with torch.enable_grad():
         q_ = q.detach().requires_grad_()
         k_ = k.detach().requires_grad_()
         v_ = v.detach().requires_grad_()
 
-        with torch.enable_grad():
-            q_rope = apply_rotary_emb(q_, freqs_cos, freqs_sin)
-            k_rope = apply_rotary_emb(k_, freqs_cos, freqs_sin)
+        q_rope = apply_rotary_emb(q_, freqs_cos, freqs_sin)
+        k_rope = apply_rotary_emb(k_, freqs_cos, freqs_sin)
 
-            out = torch.nn.functional.scaled_dot_product_attention(
-                q_rope,
-                k_rope,
-                v_,
-                dropout_p=0.0,
-                is_causal=False,
-            )
+        out = torch.nn.functional.scaled_dot_product_attention(
+            q_rope,
+            k_rope,
+            v_,
+            dropout_p=0.0,
+            is_causal=False,
+        )
 
-            grads = torch.autograd.grad(out, [q_, k_, v_], grad_outputs=grad_output)
+        grads = torch.autograd.grad(out, [q_, k_, v_], grad_outputs=grad_output)
 
-        return grads[0], grads[1], grads[2], None, None
+    return grads[0], grads[1], grads[2], None, None
+
+
+def _setup_context_rope(ctx, inputs, output):
+    q, k, v, freqs_cos, freqs_sin = inputs
+    ctx.save_for_backward(q, k, v, freqs_cos, freqs_sin)
+
+
+fused_rope_attention_op.register_autograd(
+    _fused_rope_attention_backward,
+    setup_context=_setup_context_rope,
+)
 
 
 @torch.compiler.allow_in_graph
@@ -348,4 +361,4 @@ def fused_rope_attention(
             q, k, v, freqs_cos, freqs_sin, attn_mask, dropout_p, is_causal
         )
 
-    return FusedRoPEAttentionFunc.apply(q, k, v, freqs_cos, freqs_sin)
+    return fused_rope_attention_op(q, k, v, freqs_cos, freqs_sin)

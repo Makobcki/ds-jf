@@ -1,3 +1,5 @@
+import typing
+
 # ruff: noqa: ANN001, ANN201, ANN202, ANN205
 import torch
 import triton
@@ -258,98 +260,130 @@ def _fused_scan_bwd_kernel(
     tl.atomic_add(grad_A_base, d_A_accum, mask=mask_n)
 
 
-class FusedMambaScan1DFunction(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, x, dt, A, B, C):
-        x = x.contiguous()
-        dt = dt.contiguous()
-        A = A.contiguous()
-        B = B.contiguous()
-        C = C.contiguous()
+@torch.library.custom_op("ds_jf::fused_mamba_scan_1d_op", mutates_args=())
+def fused_mamba_scan_1d_op(
+    x: torch.Tensor, dt: torch.Tensor, A: torch.Tensor, B: torch.Tensor, C: torch.Tensor
+) -> torch.Tensor:
+    x = x.contiguous()
+    dt = dt.contiguous()
+    A = A.contiguous()
+    B = B.contiguous()
+    C = C.contiguous()
 
-        ctx.save_for_backward(x, dt, A, B, C)
+    B_batch, L, D = x.shape
+    N = A.shape[1]
 
-        B_batch, L, D = x.shape
-        N = A.shape[1]
+    y = torch.empty_like(x)
 
-        y = torch.empty_like(x)
+    BLOCK_N = triton.next_power_of_2(N)
+    grid = (B_batch, D)
 
-        BLOCK_N = triton.next_power_of_2(N)
-        grid = (B_batch, D)
+    _fused_scan_fwd_kernel[grid](  # type: ignore
+        x,
+        dt,
+        A,
+        B,
+        C,
+        y,
+        L,
+        D,
+        N,
+        BLOCK_N=BLOCK_N,  # pyright: ignore
+    )
+    return y
 
-        _fused_scan_fwd_kernel[grid](  # type: ignore
-            x, dt, A, B, C, y, L, D, N, BLOCK_N=BLOCK_N
-        )
-        return y
 
-    @staticmethod
-    def backward(ctx, grad_y):
-        x, dt, A, B, C = ctx.saved_tensors
-        grad_y = grad_y.contiguous()
+@fused_mamba_scan_1d_op.register_fake
+def _fused_mamba_scan_1d_fake(
+    x: torch.Tensor, dt: torch.Tensor, A: torch.Tensor, B: torch.Tensor, C: torch.Tensor
+) -> torch.Tensor:
+    return torch.empty_like(x)
 
-        B_batch, L, D = x.shape
-        N = A.shape[1]
 
-        CHUNK_SIZE = 32
-        num_chunks = (L + CHUNK_SIZE - 1) // CHUNK_SIZE
+def _fused_mamba_scan_1d_backward(
+    ctx: typing.Any, grad_y: torch.Tensor
+) -> tuple[
+    torch.Tensor | None,
+    torch.Tensor | None,
+    torch.Tensor | None,
+    torch.Tensor | None,
+    torch.Tensor | None,
+]:
+    x, dt, A, B, C = ctx.saved_tensors
+    grad_y = grad_y.contiguous()
 
-        chunk_states = torch.empty(
-            (B_batch, D, num_chunks, N), device=x.device, dtype=torch.float32
-        )
-        h_workspace = torch.empty((B_batch, D, CHUNK_SIZE, N), device=x.device, dtype=torch.float32)
+    B_batch, L, D = x.shape
+    N = A.shape[1]
 
-        BLOCK_N = triton.next_power_of_2(N)
-        grid = (B_batch, D)
+    CHUNK_SIZE = 32
+    num_chunks = (L + CHUNK_SIZE - 1) // CHUNK_SIZE
 
-        _fused_recompute_fwd_kernel[grid](  # type: ignore
-            x,
-            dt,
-            A,
-            B,
-            C,
-            chunk_states,
-            L,
-            D,
-            N,
-            BLOCK_N=BLOCK_N,
-            CHUNK_SIZE=CHUNK_SIZE,  # type: ignore
-            num_chunks=num_chunks,
-        )
+    chunk_states = torch.empty((B_batch, D, num_chunks, N), device=x.device, dtype=torch.float32)
+    h_workspace = torch.empty((B_batch, D, CHUNK_SIZE, N), device=x.device, dtype=torch.float32)
 
-        grad_x = torch.empty_like(x)
-        grad_dt = torch.empty_like(dt)
+    BLOCK_N = triton.next_power_of_2(N)
+    grid = (B_batch, D)
 
-        grad_A = torch.zeros_like(A, dtype=torch.float32)
-        grad_B = torch.zeros_like(B, dtype=torch.float32)
-        grad_C = torch.zeros_like(C, dtype=torch.float32)
+    _fused_recompute_fwd_kernel[grid](  # type: ignore
+        x,
+        dt,
+        A,
+        B,
+        C,
+        chunk_states,
+        L,
+        D,
+        N,
+        BLOCK_N=BLOCK_N,
+        CHUNK_SIZE=CHUNK_SIZE,  # type: ignore
+        num_chunks=num_chunks,
+    )
 
-        _fused_scan_bwd_kernel[grid](  # type: ignore
-            x,
-            dt,
-            A,
-            B,
-            C,
-            chunk_states,
-            h_workspace,
-            grad_y,
-            grad_x,
-            grad_dt,
-            grad_A,
-            grad_B,
-            grad_C,
-            L,
-            D,
-            N,
-            BLOCK_N=BLOCK_N,
-            CHUNK_SIZE=CHUNK_SIZE,  # type: ignore
-            num_chunks=num_chunks,
-        )
+    grad_x = torch.empty_like(x)
+    grad_dt = torch.empty_like(dt)
 
-        grad_A = grad_A.to(A.dtype)
-        grad_B = grad_B.to(B.dtype)
-        grad_C = grad_C.to(C.dtype)
+    grad_A = torch.zeros_like(A, dtype=torch.float32)
+    grad_B = torch.zeros_like(B, dtype=torch.float32)
+    grad_C = torch.zeros_like(C, dtype=torch.float32)
 
-        return grad_x, grad_dt, grad_A, grad_B, grad_C
+    _fused_scan_bwd_kernel[grid](  # type: ignore
+        x,
+        dt,
+        A,
+        B,
+        C,
+        chunk_states,
+        h_workspace,
+        grad_y,
+        grad_x,
+        grad_dt,
+        grad_A,
+        grad_B,
+        grad_C,
+        L,
+        D,
+        N,
+        BLOCK_N=BLOCK_N,
+        CHUNK_SIZE=CHUNK_SIZE,  # type: ignore
+        num_chunks=num_chunks,
+    )
+
+    grad_A = grad_A.to(A.dtype)
+    grad_B = grad_B.to(B.dtype)
+    grad_C = grad_C.to(C.dtype)
+
+    return grad_x, grad_dt, grad_A, grad_B, grad_C
+
+
+def _setup_context_scan1d(ctx, inputs, output):
+    x, dt, A, B, C = inputs
+    ctx.save_for_backward(x, dt, A, B, C)
+
+
+fused_mamba_scan_1d_op.register_autograd(
+    _fused_mamba_scan_1d_backward,
+    setup_context=_setup_context_scan1d,
+)
 
 
 def fused_mamba_scan_1d(x, dt, A, B, C):
@@ -365,4 +399,4 @@ def fused_mamba_scan_1d(x, dt, A, B, C):
     Returns:
     y: (B, L, D)
     """
-    return FusedMambaScan1DFunction.apply(x, dt, A, B, C)
+    return fused_mamba_scan_1d_op(x, dt, A, B, C)
