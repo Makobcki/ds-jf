@@ -100,7 +100,7 @@ class DSJFPipeline(nn.Module):
             # Enforce SRAM Residency via Operator Fusion
             # Using mode="default" instead of "max-autotune" to prevent massive VRAM spikes
             # from parallel Triton benchmarking subprocesses on consumer GPUs.
-            self.backbone = torch.compile(self.backbone, mode="default", dynamic=True)
+            self.backbone = torch.compile(self.backbone, mode="reduce-overhead")
 
     @classmethod
     def from_config(

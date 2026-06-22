@@ -64,7 +64,19 @@ def load_checkpoint(
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
 
     if "model_state_dict" in ckpt:
-        model.load_state_dict(ckpt["model_state_dict"])
+        state_dict = ckpt["model_state_dict"]
+        compiled_keys = set(model.state_dict().keys())
+        new_state_dict = {}
+        for k, v in state_dict.items():
+            if k not in compiled_keys:
+                k_compiled = k.replace("backbone.", "backbone._orig_mod.", 1)
+                if k_compiled in compiled_keys:
+                    k = k_compiled
+                k_uncompiled = k.replace("backbone._orig_mod.", "backbone.", 1)
+                if k_uncompiled in compiled_keys:
+                    k = k_uncompiled
+            new_state_dict[k] = v
+        model.load_state_dict(new_state_dict)
         if "optimizer_state_dict" in ckpt:
             optimizer.load_state_dict(ckpt["optimizer_state_dict"])
         if scheduler is not None and "scheduler_state_dict" in ckpt:

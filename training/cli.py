@@ -62,7 +62,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--compile",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help="Apply torch.compile to the backbone for SRAM residency",
     )
 
