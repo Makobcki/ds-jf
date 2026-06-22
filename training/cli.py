@@ -117,11 +117,12 @@ def main() -> None:
         dtype=dataset_dtype,
     )
     num_workers = train_cfg["training"].get("num_workers", 4)
+    pin_memory = train_cfg["training"].get("pin_memory", True)
     dataloader = DualSpaceDataLoader(
         dataset,
         batch_size=train_cfg["training"]["batch_size"],
         num_workers=num_workers,
-        pin_memory=False,
+        pin_memory=pin_memory,
     )
 
     device = "cuda" if torch.cuda.is_available() else "cpu"

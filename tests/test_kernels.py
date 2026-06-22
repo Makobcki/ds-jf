@@ -40,17 +40,18 @@ def test_fused_dequant_gemm() -> None:
             dtypes.append(torch.float16)
 
         for dtype in dtypes:
-            # Inputs requiring grad
+            group_size = 16
             activations = torch.randn(m, k, device=device, dtype=dtype, requires_grad=True)
             weights = torch.randn(n, k, device=device, dtype=dtype, requires_grad=True)
-            scales = torch.randn(n, k, device=device, dtype=dtype, requires_grad=True)
+            scales = torch.randn(n, k // group_size, device=device, dtype=dtype, requires_grad=True)
 
             # Reference computation
-            dequant_w_ref = weights * scales
+            scales_exp = scales.repeat_interleave(group_size, dim=-1)
+            dequant_w_ref = weights * scales_exp
             out_ref = activations @ dequant_w_ref.t()
 
             # Custom fused computation
-            out = fused_dequant_gemm(weights, activations, scales)
+            out = fused_dequant_gemm(weights, activations, scales, group_size=group_size)
 
             assert out.shape == (m, n), f"Expected shape {(m, n)}, got {out.shape}"
             assert not torch.isnan(out).any(), (

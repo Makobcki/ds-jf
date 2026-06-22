@@ -482,7 +482,10 @@ def fused_dequant_gemm_op(
                 weights, scales, group_size, out_dtype=activations_flat.dtype
             )
         else:
-            dequantized_w = weights.to(activations_flat.dtype) * scales.to(activations_flat.dtype)
+            scales_exp = scales.repeat_interleave(group_size, dim=-1)
+            dequantized_w = weights.to(activations_flat.dtype) * scales_exp.to(
+                activations_flat.dtype
+            )
         out = torch.matmul(activations_flat, dequantized_w.t())
         if activation == "silu":
             out = torch.nn.functional.silu(out)
@@ -627,7 +630,10 @@ def _fused_dequant_gemm_backward(
                 weights, scales, group_size, out_dtype=activations_flat.dtype
             )
         else:
-            dequantized_w = weights.to(activations_flat.dtype) * scales.to(activations_flat.dtype)
+            scales_exp = scales.repeat_interleave(group_size, dim=-1)
+            dequantized_w = weights.to(activations_flat.dtype) * scales_exp.to(
+                activations_flat.dtype
+            )
 
         if activation != "none":
             with torch.no_grad():
@@ -643,14 +649,20 @@ def _fused_dequant_gemm_backward(
 
         grad_activations = torch.matmul(grad_output_flat, dequantized_w)
 
-        grad_dequant = torch.matmul(grad_output_flat.t(), activations_flat)
-        grad_weights = grad_dequant * scales.to(activations_flat.dtype)
+        grad_dequant = torch.matmul(grad_output_flat.t(), activations_flat)  # (N, K)
+        # scales: (N, K // group_size)
+        scales_exp = scales.repeat_interleave(group_size, dim=-1).to(activations_flat.dtype)
+        grad_weights = grad_dequant * scales_exp
         if weights.dtype == torch.uint8:
-            grad_scales = (
-                grad_dequant * dequantized_w / scales.to(activations_flat.dtype).clamp(min=1e-12)
-            )
+            grad_scales = (grad_dequant * dequantized_w).view(N, -1, group_size).sum(
+                dim=-1
+            ) / scales.to(activations_flat.dtype).clamp(min=1e-12)
         else:
-            grad_scales = grad_dequant * weights.to(activations_flat.dtype)
+            grad_scales = (
+                (grad_dequant * weights.to(activations_flat.dtype))
+                .view(N, -1, group_size)
+                .sum(dim=-1)
+            )
 
     if len(orig_shape) != 2:
         grad_activations = grad_activations.reshape(*orig_shape)
@@ -1019,6 +1031,17 @@ def fused_adaln_zero_op(
     weight: torch.Tensor | None = None,
     bias: torch.Tensor | None = None,
 ) -> torch.Tensor:
+    if torch.compiler.is_compiling():
+        eps = 1e-5
+        normalized = (x - x.mean(dim=-1, keepdim=True)) / (
+            x.std(dim=-1, keepdim=True, unbiased=False) + eps
+        )
+        modulated = normalized * (1 + scale) + shift
+        out = modulated * gate if gate is not None else modulated
+        if weight is not None:
+            out = torch.nn.functional.linear(out, weight, bias)
+        return out
+
     orig_shape = x.shape
     x_flat = x.view(-1, orig_shape[-1])
     scale_flat = scale.view(-1, orig_shape[-1])

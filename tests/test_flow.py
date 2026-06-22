@@ -24,7 +24,7 @@ def test_flow_matching_loss() -> None:
 
     model = MockVelocityModel()
     cfm = ContinuousFlowMatching()
-    loss = cfm.compute_loss(model, x1, x0, cond)
+    loss, r_losses = cfm.compute_loss(model, x1, x0, cond)
 
     assert loss.ndim == 0, "Loss should be a scalar tensor"
     assert not torch.isnan(loss), "Flow matching loss is NaN"

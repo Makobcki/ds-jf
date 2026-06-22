@@ -441,6 +441,7 @@ class Jamba2DBlock(nn.Module):
                     .to(dtype=x_in.dtype)
                 )
                 attn_mask = mask.unsqueeze(1).repeat(x_in.shape[0], 1, 1, 1)
+                attn_mask = attn_mask.expand(-1, self.local_attn.num_heads, -1, -1).contiguous()
 
             blocks_attn = self.local_attn(
                 blocks,
@@ -610,8 +611,7 @@ class Jamba2DBackbone(nn.Module):
         h: int | None = None,
         w: int | None = None,
         kv_caches: list[KVCache] | None = None,
-        router_losses: list[torch.Tensor] | None = None,
-    ) -> torch.Tensor:
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
         """Forward pass of the full Jamba-2D backbone.
 
         Args:
@@ -622,10 +622,11 @@ class Jamba2DBackbone(nn.Module):
             h: Optional height dimension of the grid.
             w: Optional width dimension of the grid.
             kv_caches: Optional list of KVCache objects per layer.
-            router_losses: Optional list to append routing losses.
 
         Returns:
-            Latent tensor of shape (B, N, C) after processing.
+            Tuple of:
+              - Latent tensor of shape (B, N, C) after processing.
+              - List of router loss tensors.
         """
         batch_size, seq_len, dim = x.shape
 
@@ -643,9 +644,18 @@ class Jamba2DBackbone(nn.Module):
                 torch.stack([grid_x, grid_y], dim=-1).view(1, seq_len, 2).expand(batch_size, -1, -1)
             )
 
+        router_losses = []
         # Process through the stacked Jamba-2D blocks
         for i, block in enumerate(self.blocks):
             layer_cache = kv_caches[i] if kv_caches is not None else None
+
+            # Skip block if packing drop_path triggers
+            if (
+                self.training
+                and block.drop_path_mode == "packing"
+                and torch.rand(1).item() < block.drop_path_rate
+            ):  # type: ignore
+                continue
 
             # Disable checkpointing if kv_cache is used to prevent state mutation during recomputation
             if self.training and getattr(self, "use_checkpoint", True) and layer_cache is None:
@@ -667,7 +677,7 @@ class Jamba2DBackbone(nn.Module):
                         h=h,
                         w=w,
                     )
-                    if router_losses is not None and r_loss is not None:
+                    if r_loss is not None:
                         router_losses.append(r_loss)
                 else:
                     with mxfp8_activation_checkpointing(use_mxfp8):
@@ -683,7 +693,7 @@ class Jamba2DBackbone(nn.Module):
                             None,
                             use_reentrant=False,
                         )
-                        if router_losses is not None and r_loss is not None:
+                        if r_loss is not None:
                             router_losses.append(r_loss)
             else:
                 x, r_loss = block(
@@ -696,7 +706,7 @@ class Jamba2DBackbone(nn.Module):
                     kv_cache=layer_cache,
                     router_losses=None,
                 )
-                if router_losses is not None and r_loss is not None:
+                if r_loss is not None:
                     router_losses.append(r_loss)
 
         # Final global bottleneck attention block
@@ -735,7 +745,7 @@ class Jamba2DBackbone(nn.Module):
 
         x = x + global_context
 
-        return x
+        return x, router_losses
 
 
 class TimeStepEmbedding(nn.Module):
@@ -815,8 +825,7 @@ class DualSpaceJambaFlow(nn.Module):
         t: torch.Tensor,
         cond: torch.Tensor,
         kv_caches: list[KVCache] | None = None,
-        router_losses: list[torch.Tensor] | None = None,
-    ) -> torch.Tensor:
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
         """Forward pass of the wrapper model.
 
         Args:
@@ -824,10 +833,9 @@ class DualSpaceJambaFlow(nn.Module):
             t: Time steps tensor of shape (B,).
             cond: Conditioning tensor of shape (B, L, D_cond).
             kv_caches: Optional list of KVCache objects per layer.
-            router_losses: Optional list to append routing losses.
 
         Returns:
-            Predicted velocity tensor of shape (B, C_latent, H, W).
+            Tuple of Predicted velocity tensor of shape (B, C_latent, H, W) and router losses.
         """
         # 1. Handle input shape: x must be (B, C, H, W)
         if x.ndim != 4:
@@ -858,22 +866,21 @@ class DualSpaceJambaFlow(nn.Module):
         cond_emb = time_emb + text_emb  # (B, dim)
 
         # 4. Pass through backbone
-        backbone_out = self.backbone(
+        # 6. Run backbone
+        out, r_losses = self.backbone(
             x_proj,
-            coords=None,
             cond_emb=cond_emb,
             text_cond=cond,
             h=h_p,
             w=w_p,
             kv_caches=kv_caches,
-            router_losses=router_losses,
-        )  # (B, H/p*W/p, dim)
+        )
 
-        # 6. Project back and Unpatchify
-        out_flat = self.output_proj(backbone_out)  # (B, H/p*W/p, C * p * p)
+        # 7. Output projection: project back to patches
+        out = self.output_proj(out)  # (B, H/p*W/p, C*p*p)
 
-        # (B, H/p, W/p, C, p, p) -> (B, C, H/p, p, W/p, p) -> (B, C, H, W)
-        out = out_flat.view(b, h_p, w_p, c, p, p)
+        # Unpatchify: (B, H/p*W/p, C*p*p) -> (B, C, H, W)
+        out = out.view(b, h_p, w_p, c, p, p)
         out = out.permute(0, 3, 1, 4, 2, 5).contiguous().view(b, c, h, w)
 
-        return out
+        return out, r_losses

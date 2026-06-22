@@ -112,6 +112,8 @@ class CrossAttention(nn.Module):
             Output tensor of shape (B, N, C).
         """
         batch_size, seq_len, _ = x.shape
+        if context.ndim != 3:
+            raise ValueError(f"CRITICAL SHAPE ERROR: context.shape={context.shape}")
         _, ctx_len, _ = context.shape
         h = self.num_heads
 

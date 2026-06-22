@@ -123,6 +123,7 @@ class DSJFPipeline(nn.Module):
         """
         import yaml
 
+        train_cfg = None
         if _model_cfg is not None:
             model_cfg = _model_cfg
         else:
@@ -213,9 +214,13 @@ class DSJFPipeline(nn.Module):
 
         # Parse CFM config if training config provided
         cfm = ContinuousFlowMatching()
-        if training_config_path is not None:
+        if _train_cfg is not None:
+            train_cfg = _train_cfg
+        elif training_config_path is not None:
             with open(training_config_path) as f:
                 train_cfg = yaml.safe_load(f)
+
+        if train_cfg is not None:
             sigma_min = (
                 train_cfg.get("training", {}).get("flow_matching", {}).get("sigma_min", 1e-4)
             )
@@ -232,6 +237,12 @@ class DSJFPipeline(nn.Module):
             latent_size=latent_size,
             compile_backbone=compile_backbone,
         )
+
+        if train_cfg is not None and train_cfg.get("training", {}).get(
+            "gradient_checkpointing", False
+        ):
+            logger.info("Enabling gradient checkpointing for memory savings.")
+            pipeline.backbone.backbone.gradient_checkpointing = True  # type: ignore
 
         # Phase 3.2: Critical Layer Isolation (Dynamic Precision Routing)
         # Quantization config lives inside model: in the YAML, fallback to top-level for compat
@@ -488,11 +499,11 @@ class DSJFPipeline(nn.Module):
 
         # 2. Sample noise
         # Collect Load Balancing Loss from routers
-        router_losses = []
 
         # Let CFM handle x0 sampling with the given seed
-        flow_loss = self.cfm.compute_loss(
-            self.backbone, x1, None, text_embeddings, seed=seed, router_losses=router_losses
+        # We don't pass router_losses to CFM because it's now returned by the backbone
+        flow_loss, router_losses = self.cfm.compute_loss(
+            self.backbone, x1, None, text_embeddings, seed=seed
         )
 
         # 4. Semantic Alignment Loss (Contrastive CLIP loss)

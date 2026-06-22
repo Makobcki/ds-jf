@@ -127,9 +127,9 @@ def test_jamba_2d_shape_mismatches() -> None:
     backbone = Jamba2DBackbone(
         dim=32, num_layers=1, num_heads=2, head_dim=16, state_dim=8, block_size=4
     )
-    out_bb = backbone(x_good)  # Coords generated dynamically inside
+    out_bb, _ = backbone(x_good)  # Coords generated dynamically inside
     assert out_bb.shape == x_good.shape
 
     # Let's test Jamba2DBackbone with non-square sequence lengths and dynamic coords generation
-    out_bb_nonsquare = backbone(x_nonsquare, h=4, w=8)
+    out_bb_nonsquare, _ = backbone(x_nonsquare, h=4, w=8)
     assert out_bb_nonsquare.shape == x_nonsquare.shape

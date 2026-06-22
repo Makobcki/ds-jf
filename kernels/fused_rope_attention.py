@@ -212,6 +212,9 @@ def fused_rope_attention_op(
     freqs_cos: torch.Tensor,
     freqs_sin: torch.Tensor,
 ) -> torch.Tensor:
+    if torch.compiler.is_compiling():
+        return fused_rope_attention_fallback(q, k, v, freqs_cos, freqs_sin)
+
     if freqs_cos.dim() == 3:
         freqs_cos_kernel = freqs_cos.unsqueeze(1)
         freqs_sin_kernel = freqs_sin.unsqueeze(1)

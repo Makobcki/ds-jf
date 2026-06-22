@@ -16,10 +16,11 @@ def test_fused_dequant_gemm_gradient_accumulation() -> None:
     m, n, k = 4, 8, 16
     steps = 3
 
+    group_size = 16
     # Custom autograd weights
     activations = torch.randn(m, k, requires_grad=True)
     weights = torch.randn(n, k, requires_grad=True)
-    scales = torch.randn(n, k, requires_grad=True)
+    scales = torch.randn(n, k // group_size, requires_grad=True)
 
     # Reference weights (initially cloned to match exactly)
     activations_ref = activations.detach().clone().requires_grad_(True)
@@ -32,12 +33,13 @@ def test_fused_dequant_gemm_gradient_accumulation() -> None:
         grad_output = torch.randn(m, n)
 
         # Step custom
-        out = fused_dequant_gemm(weights, activations, scales)
+        out = fused_dequant_gemm(weights, activations, scales, group_size=group_size)
         loss = (out * grad_output).sum()
         loss.backward()
 
         # Step ref
-        dequant_w_ref = weights_ref * scales_ref
+        scales_exp = scales_ref.repeat_interleave(group_size, dim=-1)
+        dequant_w_ref = weights_ref * scales_exp
         out_ref = activations_ref @ dequant_w_ref.t()
         loss_ref = (out_ref * grad_output).sum()
         loss_ref.backward()

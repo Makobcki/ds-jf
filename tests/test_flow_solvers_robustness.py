@@ -63,6 +63,6 @@ def test_flow_matching_loss_sigma(sigma_min: float) -> None:
     x1 = torch.randn(2, 4, 16, 16)
     x0 = torch.randn(2, 4, 16, 16)
 
-    loss = cfm.compute_loss(model, x1, x0)
+    loss, r_losses = cfm.compute_loss(model, x1, x0)
     assert not torch.isnan(loss)
     assert loss.ndim == 0

@@ -96,12 +96,14 @@ def test_jamba_2d_backbone_forward_backward() -> None:
     backbone = Jamba2DBackbone(
         dim=dim, num_layers=2, num_heads=4, head_dim=16, state_dim=16, block_size=2
     )
-    out = backbone(x)
+    out, r_losses = backbone(x)
 
     assert out.shape == x.shape, f"Expected shape {x.shape}, got {out.shape}"
-    assert not torch.isnan(out).any(), "NaN detected in backbone output"
-
     loss = out.sum()
+    if r_losses:
+        for r_loss in r_losses:
+            loss = loss + r_loss
     loss.backward()
+    assert not torch.isnan(out).any(), "NaN detected in backbone output"
     assert x.grad is not None, "Gradient was not backpropagated to inputs"
     assert not torch.isnan(x.grad).any(), "NaN detected in gradients"

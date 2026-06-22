@@ -35,7 +35,7 @@ class ContinuousFlowMatching(nn.Module):
         cond: torch.Tensor | None = None,
         seed: int | None = None,
         **kwargs: Any,
-    ) -> torch.Tensor:
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
         """Computes the Flow Matching loss.
 
         Args:
@@ -47,7 +47,9 @@ class ContinuousFlowMatching(nn.Module):
             kwargs: Additional arguments passed to the model.
 
         Returns:
-            Mean squared error loss.
+            Tuple containing:
+              - Mean squared error loss.
+              - List of router losses.
         """
         batch_size = x1.shape[0]
 
@@ -104,13 +106,22 @@ class ContinuousFlowMatching(nn.Module):
         ut = x1 - x0
 
         # Predict velocity fields vt
-        vt = model(xt, t, cond, **kwargs)
+        model_out = model(xt, t, cond, **kwargs)
+
+        r_losses_out = []
+        # Handle tuple return if model is DualSpaceJambaFlow
+        if isinstance(model_out, tuple):
+            vt, r_losses = model_out
+            if r_losses is not None:
+                r_losses_out = r_losses
+        else:
+            vt = model_out
 
         # Compute Mean Squared Error (MSE) loss
         # For Rectified Flow (ut = x1 - x0), the target velocity magnitude is
         # independent of t, so uniform weighting across timesteps is correct.
         loss = nn.functional.mse_loss(vt, ut)
-        return loss
+        return loss, r_losses_out
 
 
 class EulerODESolver:
@@ -165,6 +176,8 @@ class EulerODESolver:
 
             # Predict velocity
             vt = model(xt, t_tensor, cond, **kwargs)
+            if isinstance(vt, tuple):
+                vt = vt[0]
 
             # Update step
             step_dir = -dt if reverse else dt
@@ -236,6 +249,8 @@ class HeunODESolver:
 
                 # Predictor step
                 vt_curr = model(xt, t_curr_tensor, cond, **kwargs)
+                if isinstance(vt_curr, tuple):
+                    vt_curr = vt_curr[0]
                 x_pred = xt + step_dir * vt_curr
 
                 if torch.compiler.is_compiling() or hasattr(
@@ -250,6 +265,8 @@ class HeunODESolver:
                     kwargs_corrector.pop("kv_caches")
 
                 vt_next = model(x_pred, t_next_tensor, cond, **kwargs_corrector)
+                if isinstance(vt_next, tuple):
+                    vt_next = vt_next[0]
                 xt = xt + step_dir * 0.5 * (vt_curr + vt_next)
 
             return xt.to(x0_orig_dtype)

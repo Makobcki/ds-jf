@@ -202,28 +202,36 @@ class QuantizedLinear(nn.Module):
             x_act = x
 
         if getattr(self, "use_nvfp4", False):
-            # In training mode, repack weights to ensure gradients are fresh
+            # In training mode, we simulate NVFP4 quantization using STE for proper gradient flow
+            # and to avoid inplace update issues during `torch.compile` tracing.
             if self.training:
-                if torch.compiler.is_compiling():
-                    # Dynamo cannot trace `_version`. Just pack.
-                    self._pack_weights()
-                else:
-                    current_version = self.weight._version
-                    if getattr(self, "_last_weight_version", -1) != current_version:
-                        self._pack_weights()
-                        self._last_weight_version = current_version
+                w = self.weight
+                w_view = w.view(w.shape[0], -1, self.group_size)
+                scales = w_view.abs().amax(dim=-1, keepdim=True).clamp(min=1e-12) / 7.0
+                w_quant = torch.round(w_view / scales).clamp(-7, 7)
+                w_dequant = (w_quant * scales).view_as(w)
 
-            # Compute via fused NVFP4 Triton kernel
-            out = fused_dequant_gemm(
-                self.weight_packed,
-                x_act,
-                self.scales,
-                group_size=self.group_size,
-                activation=self.activation,
-            )
-            if self.bias is not None:
-                out = out + self.bias
-            return out
+                # Straight-Through Estimator (STE)
+                w_ste = w + (w_dequant - w).detach()
+
+                out = F.linear(x_act, w_ste, self.bias)
+                if self.activation == "silu":
+                    out = F.silu(out)
+                elif self.activation == "relu":
+                    out = F.relu(out)
+                return out
+            else:
+                # Inference uses the fast Triton kernel
+                out = fused_dequant_gemm(
+                    self.weight_packed,
+                    x_act,
+                    self.scales,
+                    group_size=self.group_size,
+                    activation=self.activation,
+                )
+                if self.bias is not None:
+                    out = out + self.bias
+                return out
         else:
             # BF16 no-quantization fallback
             out = F.linear(x_act, self.weight, self.bias)
