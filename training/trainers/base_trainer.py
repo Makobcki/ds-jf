@@ -70,6 +70,11 @@ class BaseFlowTrainer:
         self.profiler_cfg = profiler_cfg or {}
         self.profiler = None
         self.writer = None
+        self.log_every_n_seconds = 2.0
+        import time
+
+        self._last_log_time = time.perf_counter()
+        self._micro_step = 0
 
         if tensorboard_dir is not None:
             from torch.utils.tensorboard import SummaryWriter
@@ -230,9 +235,11 @@ class BaseFlowTrainer:
                             param.grad.div_(dist.get_world_size(cp_group))
 
                 if self.grad_clip is not None:
-                    torch.nn.utils.clip_grad_norm_(
+                    grad_norm = torch.nn.utils.clip_grad_norm_(
                         self.model.parameters(), self.grad_clip, foreach=True
                     )
+                    if self.writer is not None:
+                        self.writer.add_scalar("Stats/GradNorm", float(grad_norm), self.global_step)
                 self.optimizer.step()
                 self.optimizer.zero_grad(set_to_none=True)
 
@@ -240,52 +247,6 @@ class BaseFlowTrainer:
                     self.lr_scheduler.step()
 
                 self.global_step += 1
-
-                if self.global_step % self.log_interval == 0:
-                    step_time = time.perf_counter() - step_start_time
-
-                    if self._ema_step_time is None:
-                        self._ema_step_time = step_time
-                    else:
-                        self._ema_step_time = 0.9 * self._ema_step_time + 0.1 * step_time
-
-                    eta_str = ""
-                    total_steps_str = ""
-                    if self.total_steps is not None:
-                        total_steps_str = f"/{self.total_steps}"
-                        remaining = max(0, self.total_steps - self.global_step)
-                        eta_seconds = remaining * self._ema_step_time
-                        import datetime
-
-                        eta_str = f" | eta={datetime.timedelta(seconds=int(eta_seconds))}"
-
-                    avg = float(accum_loss) / self.gradient_accumulation_steps
-
-                    # EMA smoothing for stable loss display
-                    if self._ema_loss is None:
-                        self._ema_loss = avg
-                    else:
-                        self._ema_loss = 0.9 * self._ema_loss + 0.1 * avg
-
-                    logger.info(
-                        "Step %d%s | loss=%.4f | lr=%.2e | step_time=%.3fs%s",
-                        self.global_step,
-                        total_steps_str,
-                        self._ema_loss,
-                        self.optimizer.param_groups[0]["lr"],
-                        step_time,
-                        eta_str,
-                    )
-
-                    if self.writer is not None:
-                        self.writer.add_scalar("Loss/train", avg, self.global_step)
-                        self.writer.add_scalar(
-                            "LearningRate", self.optimizer.param_groups[0]["lr"], self.global_step
-                        )
-                        for k, v in losses.items():
-                            if k != "total_loss":
-                                self.writer.add_scalar(f"Loss/{k}", v.item(), self.global_step)
-
                 total_loss += float(accum_loss)
                 accum_loss = 0.0
                 num_batches += 1
@@ -293,7 +254,76 @@ class BaseFlowTrainer:
                 if self.profiler is not None:
                     self.profiler.step()
 
-                step_start_time = time.perf_counter()
+            self._micro_step += 1
+            current_time = time.perf_counter()
+            if current_time - self._last_log_time >= self.log_every_n_seconds:
+                step_time = current_time - step_start_time
+                self._last_log_time = current_time
+                step_start_time = current_time
+
+                if self._ema_step_time is None:
+                    self._ema_step_time = step_time
+                else:
+                    self._ema_step_time = 0.9 * self._ema_step_time + 0.1 * step_time
+
+                eta_str = ""
+                total_steps_str = ""
+                if self.total_steps is not None:
+                    total_steps_str = f"/{self.total_steps}"
+                    remaining = max(0, self.total_steps - self.global_step)
+                    eta_seconds = remaining * self._ema_step_time
+                    import datetime
+
+                    eta_str = f" | eta={datetime.timedelta(seconds=int(eta_seconds))}"
+
+                # Micro-batch loss for real-time logging
+                mb_loss = losses["total_loss"].item()
+
+                if self._ema_loss is None:
+                    self._ema_loss = mb_loss
+                else:
+                    self._ema_loss = 0.9 * self._ema_loss + 0.1 * mb_loss
+
+                logger.info(
+                    "Step %d (Micro %d)%s | loss=%.4f | lr=%.2e | step_time=%.3fs%s",
+                    self.global_step,
+                    self._micro_step,
+                    total_steps_str,
+                    self._ema_loss,
+                    self.optimizer.param_groups[0]["lr"],
+                    step_time,
+                    eta_str,
+                )
+
+                if self.writer is not None:
+                    self.writer.add_scalar("Loss/micro_batch", mb_loss, self._micro_step)
+                    self.writer.add_scalar(
+                        "LearningRate", self.optimizer.param_groups[0]["lr"], self._micro_step
+                    )
+                    for k, v in losses.items():
+                        if k != "total_loss":
+                            self.writer.add_scalar(f"Loss/micro_{k}", float(v), self._micro_step)
+
+                    if torch.cuda.is_available():
+                        self.writer.add_scalar(
+                            "Memory/Allocated_GB",
+                            torch.cuda.memory_allocated() / (1024**3),
+                            self._micro_step,
+                        )
+                        self.writer.add_scalar(
+                            "Memory/Reserved_GB",
+                            torch.cuda.memory_reserved() / (1024**3),
+                            self._micro_step,
+                        )
+
+                    # Calculate parameter norm
+                    param_norm = (
+                        sum(
+                            p.norm().item() ** 2 for p in self.model.parameters() if p.requires_grad
+                        )
+                        ** 0.5
+                    )
+                    self.writer.add_scalar("Stats/ParamNorm", param_norm, self._micro_step)
 
         # Handle remaining accumulated gradients
         remaining = (

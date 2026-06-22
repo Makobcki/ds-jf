@@ -94,6 +94,11 @@ class DistillationTrainer:
         self.profiler_cfg = profiler_cfg or {}
         self.profiler = None
         self.writer = None
+        self.log_every_n_seconds = 2.0
+        import time
+
+        self._last_log_time = time.perf_counter()
+        self._micro_step = 0
 
         if tensorboard_dir is not None:
             from torch.utils.tensorboard import SummaryWriter
@@ -357,8 +362,19 @@ class DistillationTrainer:
                             param.grad.div_(dist.get_world_size(cp_group))
 
                 if self.grad_clip is not None:
-                    torch.nn.utils.clip_grad_norm_(self.discriminator.parameters(), self.grad_clip)
-                    torch.nn.utils.clip_grad_norm_(self.student.parameters(), self.grad_clip)
+                    grad_norm_d = torch.nn.utils.clip_grad_norm_(
+                        self.discriminator.parameters(), self.grad_clip
+                    )
+                    grad_norm_g = torch.nn.utils.clip_grad_norm_(
+                        self.student.parameters(), self.grad_clip
+                    )
+                    if self.writer is not None:
+                        self.writer.add_scalar(
+                            "Stats/GradNorm_D", float(grad_norm_d), self.global_step
+                        )
+                        self.writer.add_scalar(
+                            "Stats/GradNorm_G", float(grad_norm_g), self.global_step
+                        )
 
                 self.optimizer_d.step()
                 self.optimizer_g.step()
@@ -370,48 +386,6 @@ class DistillationTrainer:
                     self.lr_scheduler.step()
 
                 self.global_step += 1
-
-                if self.global_step % self.log_interval == 0:
-                    step_time = time.perf_counter() - step_start_time
-
-                    if self._ema_step_time is None:
-                        self._ema_step_time = step_time
-                    else:
-                        self._ema_step_time = 0.9 * self._ema_step_time + 0.1 * step_time
-
-                    eta_str = ""
-                    total_steps_str = ""
-                    if self.total_steps is not None:
-                        total_steps_str = f"/{self.total_steps}"
-                        remaining = max(0, self.total_steps - self.global_step)
-                        eta_seconds = remaining * self._ema_step_time
-                        import datetime
-
-                        eta_str = f" | eta={datetime.timedelta(seconds=int(eta_seconds))}"
-
-                    avg_g = float(accum_g_loss) / self.gradient_accumulation_steps
-                    avg_d = float(accum_d_loss) / self.gradient_accumulation_steps
-                    logger.info(
-                        "Step %d%s | g_loss=%.4f | d_loss=%.4f | lr=%.2e | step_time=%.3fs%s",
-                        self.global_step,
-                        total_steps_str,
-                        avg_g,
-                        avg_d,
-                        self.optimizer_g.param_groups[0]["lr"],
-                        step_time,
-                        eta_str,
-                    )
-
-                    if self.writer is not None:
-                        self.writer.add_scalar("Loss/G", avg_g, self.global_step)
-                        self.writer.add_scalar("Loss/D", avg_d, self.global_step)
-                        self.writer.add_scalar(
-                            "LearningRate", self.optimizer_g.param_groups[0]["lr"], self.global_step
-                        )
-                        for k, v in metrics.items():
-                            if k not in ("g_loss", "d_loss"):
-                                self.writer.add_scalar(f"Loss/{k}", v.item(), self.global_step)
-
                 total_g_loss += float(accum_g_loss)
                 total_d_loss += float(accum_d_loss)
                 accum_g_loss = 0.0
@@ -421,7 +395,84 @@ class DistillationTrainer:
                 if self.profiler is not None:
                     self.profiler.step()
 
-                step_start_time = time.perf_counter()
+            self._micro_step += 1
+            current_time = time.perf_counter()
+            if current_time - self._last_log_time >= self.log_every_n_seconds:
+                step_time = current_time - step_start_time
+                self._last_log_time = current_time
+                step_start_time = current_time
+
+                if self._ema_step_time is None:
+                    self._ema_step_time = step_time
+                else:
+                    self._ema_step_time = 0.9 * self._ema_step_time + 0.1 * step_time
+
+                eta_str = ""
+                total_steps_str = ""
+                if self.total_steps is not None:
+                    total_steps_str = f"/{self.total_steps}"
+                    remaining = max(0, self.total_steps - self.global_step)
+                    eta_seconds = remaining * self._ema_step_time
+                    import datetime
+
+                    eta_str = f" | eta={datetime.timedelta(seconds=int(eta_seconds))}"
+
+                # Micro-batch loss for real-time logging
+                mb_g_loss = metrics["g_loss"].item()
+                mb_d_loss = metrics["d_loss"].item()
+
+                logger.info(
+                    "Step %d (Micro %d)%s | g_loss=%.4f | d_loss=%.4f | lr=%.2e | step_time=%.3fs%s",
+                    self.global_step,
+                    self._micro_step,
+                    total_steps_str,
+                    mb_g_loss,
+                    mb_d_loss,
+                    self.optimizer_g.param_groups[0]["lr"],
+                    step_time,
+                    eta_str,
+                )
+
+                if self.writer is not None:
+                    self.writer.add_scalar("Loss/micro_G", mb_g_loss, self._micro_step)
+                    self.writer.add_scalar("Loss/micro_D", mb_d_loss, self._micro_step)
+                    self.writer.add_scalar(
+                        "LearningRate", self.optimizer_g.param_groups[0]["lr"], self._micro_step
+                    )
+                    for k, v in metrics.items():
+                        if k not in ("g_loss", "d_loss"):
+                            self.writer.add_scalar(f"Loss/micro_{k}", float(v), self._micro_step)
+
+                    if torch.cuda.is_available():
+                        self.writer.add_scalar(
+                            "Memory/Allocated_GB",
+                            torch.cuda.memory_allocated() / (1024**3),
+                            self._micro_step,
+                        )
+                        self.writer.add_scalar(
+                            "Memory/Reserved_GB",
+                            torch.cuda.memory_reserved() / (1024**3),
+                            self._micro_step,
+                        )
+
+                    param_norm_g = (
+                        sum(
+                            p.norm().item() ** 2
+                            for p in self.student.parameters()
+                            if p.requires_grad
+                        )
+                        ** 0.5
+                    )
+                    param_norm_d = (
+                        sum(
+                            p.norm().item() ** 2
+                            for p in self.discriminator.parameters()
+                            if p.requires_grad
+                        )
+                        ** 0.5
+                    )
+                    self.writer.add_scalar("Stats/ParamNorm_G", param_norm_g, self._micro_step)
+                    self.writer.add_scalar("Stats/ParamNorm_D", param_norm_d, self._micro_step)
 
         # Handle remaining accumulated gradients
         remaining = (

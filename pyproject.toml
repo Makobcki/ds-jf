@@ -28,6 +28,8 @@ dependencies = [
     "torchmetrics>=1.9.0",
     "torch-fidelity>=0.4.0",
     "scipy>=1.17.1",
+    "fastapi>=0.138.0",
+    "httpx>=0.28.1",
 ]
 
 [project.optional-dependencies]
@@ -36,6 +38,7 @@ dev = [
     "pytest-asyncio",
     "ruff",
     "pre-commit",
+    "tensorboard"
 ]
 all = [
     "pyyaml>=6.0.1",
@@ -57,6 +60,7 @@ all = [
     "webdataset",
     "POT",
     "bitsandbytes",
+    "tensorboard"
 ]
 
 [project.scripts]
