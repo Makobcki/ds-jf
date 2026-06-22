@@ -3,8 +3,8 @@ training:
   optimizer: "adamw"  # adamw or adamw8bit
   warmup_percentage: 0.1
   batch_size: 4
-  num_workers: 0
-  pin_memory: true
+  num_workers: 4
+  pin_memory: false
   num_epochs: 8
   precision: "bf16"
   grad_clip: 1.0
@@ -14,7 +14,7 @@ training:
   logging:
     log_interval: 1
     profiler:
-      enabled: true
+      enabled: false
       wait: 1
       warmup: 1
       active: 2

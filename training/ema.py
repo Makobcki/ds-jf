@@ -136,6 +136,9 @@ class EMAModel:
         Args:
             state: Dictionary from ``state_dict()``.
         """
-        self.shadow_params = [p.clone() for p in state["shadow_params"]]
+        self.shadow_params = [
+            p_state.clone().to(p_orig.device)
+            for p_state, p_orig in zip(state["shadow_params"], self.shadow_params, strict=True)
+        ]
         self.step_count = state["step_count"]
         self.decay = state["decay"]
