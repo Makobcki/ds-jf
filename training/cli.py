@@ -34,6 +34,7 @@ signal.signal(signal.SIGTERM, signal_handler)
 
 def main() -> None:
     """Main training CLI entry point."""
+    global trainer_instance, should_stop
     parser = argparse.ArgumentParser(description="DS-JF Training Entrypoint")
     parser.add_argument("--model_config", type=str, required=True, help="Path to model config YAML")
     parser.add_argument(
@@ -210,7 +211,6 @@ def main() -> None:
             tensorboard_dir=tensorboard_dir,
         )
 
-        global trainer_instance
         trainer_instance = trainer
 
         if args.resume:
@@ -268,7 +268,6 @@ def main() -> None:
                 )
                 logger.info("Saved checkpoint to %s", checkpoint_path)
 
-            global should_stop
             if should_stop:
                 logger.info("Training interrupted by signal. Checkpoint saved. Exiting.")
                 break
@@ -427,7 +426,6 @@ def main() -> None:
             tensorboard_dir=tensorboard_dir,
         )
 
-        global trainer_instance
         trainer_instance = trainer
 
         logger.info("Starting Distillation training loop for %d epochs...", num_epochs)
@@ -446,7 +444,6 @@ def main() -> None:
             torch.save(model.state_dict(), checkpoint_path)
             logger.info("Saved student checkpoint to %s", checkpoint_path)
 
-            global should_stop
             if should_stop:
                 logger.info("Training interrupted by signal. Checkpoint saved. Exiting.")
                 break
