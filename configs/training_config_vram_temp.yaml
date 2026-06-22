@@ -12,6 +12,7 @@ training:
   grad_clip: 1.0
   gradient_accumulation_steps: 1
   learning_rate: 0.0001
+  optimizer: "adamw"
   warmup_percentage: 0.1
   num_epochs: 70
   precision: bf16

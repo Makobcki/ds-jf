@@ -137,9 +137,14 @@ def main() -> None:
         num_params = sum(p.numel() for p in pipeline.parameters())
         logger.info("Model Pipeline initialized. Total parameters: %.2f M", num_params / 1e6)
 
-        optimizer = torch.optim.AdamW(
-            pipeline.parameters(), lr=float(train_cfg["training"]["learning_rate"]), foreach=True
-        )
+        opt_type = train_cfg["training"].get("optimizer", "adamw").lower()
+        lr = float(train_cfg["training"]["learning_rate"])
+        if opt_type == "adamw_8bit" or opt_type == "adamw8bit":
+            import bitsandbytes as bnb
+
+            optimizer = bnb.optim.AdamW8bit(pipeline.parameters(), lr=lr)  # type: ignore
+        else:
+            optimizer = torch.optim.AdamW(pipeline.parameters(), lr=lr, foreach=True)
 
         from training.optim.scheduler import get_lr_scheduler
 
@@ -321,12 +326,16 @@ def main() -> None:
         logger.info("Student Model initialized. Total parameters: %.2f M", num_params / 1e6)
 
         discriminator = PatchDiscriminator(in_channels=16).to(device=device)
-        optimizer = bnb.optim.AdamW8bit(  # type: ignore
-            model.parameters(), lr=float(train_cfg["training"]["learning_rate"])
-        )
-        optimizer_d = bnb.optim.AdamW8bit(  # type: ignore
-            discriminator.parameters(), lr=float(train_cfg["training"]["learning_rate"])
-        )
+        opt_type = train_cfg["training"].get("optimizer", "adamw").lower()
+        lr = float(train_cfg["training"]["learning_rate"])
+        if opt_type == "adamw_8bit" or opt_type == "adamw8bit":
+            import bitsandbytes as bnb
+
+            optimizer = bnb.optim.AdamW8bit(model.parameters(), lr=lr)  # type: ignore
+            optimizer_d = bnb.optim.AdamW8bit(discriminator.parameters(), lr=lr)  # type: ignore
+        else:
+            optimizer = torch.optim.AdamW(model.parameters(), lr=lr, foreach=True)
+            optimizer_d = torch.optim.AdamW(discriminator.parameters(), lr=lr, foreach=True)
 
         from training.optim.scheduler import get_lr_scheduler
 

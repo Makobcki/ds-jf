@@ -11,6 +11,7 @@ training:
     sigma_min: 0.0001
   grad_clip: 1.0
   learning_rate: 0.0001
+  optimizer: "adamw"
   warmup_percentage: 0.1
   num_epochs: 2
   precision: bf16
