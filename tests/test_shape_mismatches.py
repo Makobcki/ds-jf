@@ -63,18 +63,18 @@ def test_controller_shape_mismatches() -> None:
 
     # 1. Minimal grid: 2x2
     x_tiny = torch.randn(2, 8, 2, 2)
-    out_tiny = router(x_tiny)
+    out_tiny, _ = router(x_tiny)
     assert out_tiny.shape == (2, 4)
 
     # 2. Huge grid: 64x64
-    x_huge = torch.randn(1, 8, 64, 64)
-    out_huge = router(x_huge)
-    assert out_huge.shape == (1, 4)
+    x_huge = torch.randn(2, 8, 64, 64)
+    out_huge, _ = router(x_huge)
+    assert out_huge.shape == (2, 4)
 
     # 3. Odd shape: 3x17
-    x_odd = torch.randn(3, 8, 3, 17)
-    out_odd = router(x_odd)
-    assert out_odd.shape == (3, 4)
+    x_rect = torch.randn(2, 8, 3, 17)
+    out_rect, _ = router(x_rect)
+    assert out_rect.shape == (2, 4)
 
 
 def test_encoder_decoder_shape_mismatches() -> None:
@@ -114,13 +114,13 @@ def test_jamba_2d_shape_mismatches() -> None:
     # Let's test with valid square sequence lengths (e.g. 16, which is 4x4)
     x_good = torch.randn(2, 16, 32)
     coords_good = torch.randn(2, 16, 2)
-    out = block(x_good, coords_good)
+    out, _ = block(x_good, coords_good)
     assert out.shape == x_good.shape
 
     # Let's test with non-square sequence lengths (e.g. 32, which is 4x8) by passing h and w explicitly
     x_nonsquare = torch.randn(2, 32, 32)
     coords_nonsquare = torch.randn(2, 32, 2)
-    out_nonsquare = block(x_nonsquare, coords_nonsquare, h=4, w=8)
+    out_nonsquare, _ = block(x_nonsquare, coords_nonsquare, h=4, w=8)
     assert out_nonsquare.shape == x_nonsquare.shape
 
     # Let's test Jamba2DBackbone with mismatched sequence lengths

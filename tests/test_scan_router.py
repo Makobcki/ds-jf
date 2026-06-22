@@ -8,8 +8,7 @@ def test_scan_router_soft_weights():
     router.train()
     x = torch.randn(2, 16, 8, 8, requires_grad=True)
 
-    # We pass use default kwargs to ensure the default is soft
-    weights = router(x)
+    weights, _ = router(x)
 
     # Check that weights are not strictly 0.0 or 1.0 (soft distribution)
     assert not torch.all((weights == 0.0) | (weights == 1.0)), (

@@ -61,7 +61,7 @@ def test_half_precision_modules_stability(dtype: torch.dtype) -> None:
     # 3. LearnedScanRouter stability
     router = LearnedScanRouter(in_channels=16, num_routes=4).to(device=device, dtype=dtype)
     x_router = torch.randn(2, 16, 8, 8, device=device, dtype=dtype)
-    out_router = router(x_router)
+    out_router, _ = router(x_router)
     assert out_router.dtype == dtype
     assert not torch.isnan(out_router).any()
 
