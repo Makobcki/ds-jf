@@ -104,4 +104,4 @@ def test_forward_backward_numerical_correctness(ssd_inputs_2d):
         strict=True,
     ):
         diff = (grad_b - grad_n).abs().max().item()
-        assert diff < 2e-3, f"Gradient mismatch for {name}: max_diff={diff:.6e}"
+        assert diff < 5e-3, f"Gradient mismatch for {name}: max_diff={diff:.6e}"

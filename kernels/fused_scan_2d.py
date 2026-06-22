@@ -107,8 +107,8 @@ def _fused_2d_scan_kernel(
             W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
             W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
 
-            B += tl.dot(x_proj, W_B, allow_tf32=False)
-            C += tl.dot(x_proj, W_C, allow_tf32=False)
+            B += tl.dot(x_proj, W_B, allow_tf32=True)
+            C += tl.dot(x_proj, W_C, allow_tf32=True)
             dt += tl.sum(x_proj * W_dt[None, :], axis=1)
 
         dt += dt_bias
@@ -130,12 +130,12 @@ def _fused_2d_scan_kernel(
         idx = tl.arange(0, BLOCK_W)
         mask_fwd = tl.where(idx[:, None] >= idx[None, :], mask, 0.0)
 
-        CB = tl.dot(C, tl.trans(dB), allow_tf32=False)
-        y_fwd = tl.dot(mask_fwd * CB, x, allow_tf32=False)
+        CB = tl.dot(C, tl.trans(dB), allow_tf32=True)
+        y_fwd = tl.dot(mask_fwd * CB, x, allow_tf32=True)
 
         mask_bwd = tl.exp(dA_cumsum[None, :] - dA_cumsum[:, None])
         mask_bwd = tl.where(idx[:, None] <= idx[None, :], mask_bwd, 0.0)
-        y_bwd = tl.dot(mask_bwd * CB, x, allow_tf32=False)
+        y_bwd = tl.dot(mask_bwd * CB, x, allow_tf32=True)
 
         y_h = y_fwd + y_bwd
 
@@ -190,8 +190,8 @@ def _fused_2d_scan_kernel(
             W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
             W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
 
-            B += tl.dot(x_proj, W_B, allow_tf32=False)
-            C += tl.dot(x_proj, W_C, allow_tf32=False)
+            B += tl.dot(x_proj, W_B, allow_tf32=True)
+            C += tl.dot(x_proj, W_C, allow_tf32=True)
             dt += tl.sum(x_proj * W_dt[None, :], axis=1)
 
         dt += dt_bias
@@ -213,12 +213,12 @@ def _fused_2d_scan_kernel(
         idx = tl.arange(0, BLOCK_H)
         mask_dn = tl.where(idx[:, None] >= idx[None, :], mask, 0.0)
 
-        CB = tl.dot(C, tl.trans(dB), allow_tf32=False)
-        y_dn = tl.dot(mask_dn * CB, x, allow_tf32=False)
+        CB = tl.dot(C, tl.trans(dB), allow_tf32=True)
+        y_dn = tl.dot(mask_dn * CB, x, allow_tf32=True)
 
         mask_up = tl.exp(dA_cumsum[None, :] - dA_cumsum[:, None])
         mask_up = tl.where(idx[:, None] <= idx[None, :], mask_up, 0.0)
-        y_up = tl.dot(mask_up * CB, x, allow_tf32=False)
+        y_up = tl.dot(mask_up * CB, x, allow_tf32=True)
 
         y_v = y_dn + y_up
 
@@ -339,8 +339,8 @@ def _fused_2d_scan_bwd_kernel(
             W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
             W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
 
-            B += tl.dot(x_proj, W_B, allow_tf32=False)
-            C += tl.dot(x_proj, W_C, allow_tf32=False)
+            B += tl.dot(x_proj, W_B, allow_tf32=True)
+            C += tl.dot(x_proj, W_C, allow_tf32=True)
             dt += tl.sum(x_proj * W_dt[None, :], axis=1)
 
         dt += dt_bias
@@ -378,23 +378,23 @@ def _fused_2d_scan_bwd_kernel(
         mask_bwd = tl.exp(dA_cumsum[None, :] - dA_cumsum[:, None])
         mask_bwd = tl.where(idx[:, None] <= idx[None, :], mask_bwd, 0.0)
 
-        CB = tl.dot(C, tl.trans(dB), allow_tf32=False)
+        CB = tl.dot(C, tl.trans(dB), allow_tf32=True)
 
         Attn_fwd = mask_fwd * CB
         Attn_bwd = mask_bwd * CB
 
-        grad_x_fwd = tl.dot(tl.trans(Attn_fwd), grad_y, allow_tf32=False)
-        grad_x_bwd = tl.dot(tl.trans(Attn_bwd), grad_y, allow_tf32=False)
+        grad_x_fwd = tl.dot(tl.trans(Attn_fwd), grad_y, allow_tf32=True)
+        grad_x_bwd = tl.dot(tl.trans(Attn_bwd), grad_y, allow_tf32=True)
         grad_x_ssm = grad_x_fwd + grad_x_bwd
 
-        grad_Attn = tl.dot(grad_y, tl.trans(x), allow_tf32=False)
+        grad_Attn = tl.dot(grad_y, tl.trans(x), allow_tf32=True)
 
         grad_CB_fwd = grad_Attn * mask_fwd
         grad_CB_bwd = grad_Attn * mask_bwd
         grad_CB = grad_CB_fwd + grad_CB_bwd
 
-        grad_C = tl.dot(grad_CB, dB, allow_tf32=False)
-        grad_dB = tl.dot(tl.trans(grad_CB), C, allow_tf32=False)
+        grad_C = tl.dot(grad_CB, dB, allow_tf32=True)
+        grad_dB = tl.dot(tl.trans(grad_CB), C, allow_tf32=True)
 
         grad_B = grad_dB * dt_soft[:, None]
         grad_dt_soft = tl.sum(grad_dB * B, axis=1)
@@ -458,8 +458,8 @@ def _fused_2d_scan_bwd_kernel(
             W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
             W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
 
-            grad_W_B_step = tl.dot(tl.trans(x_proj), grad_B, allow_tf32=False)
-            grad_W_C_step = tl.dot(tl.trans(x_proj), grad_C, allow_tf32=False)
+            grad_W_B_step = tl.dot(tl.trans(x_proj), grad_B, allow_tf32=True)
+            grad_W_C_step = tl.dot(tl.trans(x_proj), grad_C, allow_tf32=True)
             grad_W_dt_step = tl.sum(x_proj * grad_dt[:, None], axis=0)
 
             grad_W_B_ptrs = (
@@ -482,8 +482,8 @@ def _fused_2d_scan_bwd_kernel(
             tl.atomic_add(grad_W_dt_ptrs, grad_W_dt_step, mask=mask_d)
 
             grad_x_proj = (
-                tl.dot(grad_B, tl.trans(W_B), allow_tf32=False)
-                + tl.dot(grad_C, tl.trans(W_C), allow_tf32=False)
+                tl.dot(grad_B, tl.trans(W_B), allow_tf32=True)
+                + tl.dot(grad_C, tl.trans(W_C), allow_tf32=True)
                 + grad_dt[:, None] * W_dt[None, :]
             )
             grad_x_ptrs_proj = (
@@ -551,8 +551,8 @@ def _fused_2d_scan_bwd_kernel(
             W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
             W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
 
-            B += tl.dot(x_proj, W_B, allow_tf32=False)
-            C += tl.dot(x_proj, W_C, allow_tf32=False)
+            B += tl.dot(x_proj, W_B, allow_tf32=True)
+            C += tl.dot(x_proj, W_C, allow_tf32=True)
             dt += tl.sum(x_proj * W_dt[None, :], axis=1)
 
         dt += dt_bias
@@ -590,23 +590,23 @@ def _fused_2d_scan_bwd_kernel(
         mask_up = tl.exp(dA_cumsum[None, :] - dA_cumsum[:, None])
         mask_up = tl.where(idx[:, None] <= idx[None, :], mask_up, 0.0)
 
-        CB = tl.dot(C, tl.trans(dB), allow_tf32=False)
+        CB = tl.dot(C, tl.trans(dB), allow_tf32=True)
 
         Attn_dn = mask_dn * CB
         Attn_up = mask_up * CB
 
-        grad_x_dn = tl.dot(tl.trans(Attn_dn), grad_y, allow_tf32=False)
-        grad_x_up = tl.dot(tl.trans(Attn_up), grad_y, allow_tf32=False)
+        grad_x_dn = tl.dot(tl.trans(Attn_dn), grad_y, allow_tf32=True)
+        grad_x_up = tl.dot(tl.trans(Attn_up), grad_y, allow_tf32=True)
         grad_x_ssm = grad_x_dn + grad_x_up
 
-        grad_Attn = tl.dot(grad_y, tl.trans(x), allow_tf32=False)
+        grad_Attn = tl.dot(grad_y, tl.trans(x), allow_tf32=True)
 
         grad_CB_dn = grad_Attn * mask_dn
         grad_CB_up = grad_Attn * mask_up
         grad_CB = grad_CB_dn + grad_CB_up
 
-        grad_C = tl.dot(grad_CB, dB, allow_tf32=False)
-        grad_dB = tl.dot(tl.trans(grad_CB), C, allow_tf32=False)
+        grad_C = tl.dot(grad_CB, dB, allow_tf32=True)
+        grad_dB = tl.dot(tl.trans(grad_CB), C, allow_tf32=True)
 
         grad_B = grad_dB * dt_soft[:, None]
         grad_dt_soft = tl.sum(grad_dB * B, axis=1)
@@ -669,8 +669,8 @@ def _fused_2d_scan_bwd_kernel(
             W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
             W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
 
-            grad_W_B_step = tl.dot(tl.trans(x_proj), grad_B, allow_tf32=False)
-            grad_W_C_step = tl.dot(tl.trans(x_proj), grad_C, allow_tf32=False)
+            grad_W_B_step = tl.dot(tl.trans(x_proj), grad_B, allow_tf32=True)
+            grad_W_C_step = tl.dot(tl.trans(x_proj), grad_C, allow_tf32=True)
             grad_W_dt_step = tl.sum(x_proj * grad_dt[:, None], axis=0)
 
             grad_W_B_ptrs = (
@@ -693,8 +693,8 @@ def _fused_2d_scan_bwd_kernel(
             tl.atomic_add(grad_W_dt_ptrs, grad_W_dt_step, mask=mask_d)
 
             grad_x_proj = (
-                tl.dot(grad_B, tl.trans(W_B), allow_tf32=False)
-                + tl.dot(grad_C, tl.trans(W_C), allow_tf32=False)
+                tl.dot(grad_B, tl.trans(W_B), allow_tf32=True)
+                + tl.dot(grad_C, tl.trans(W_C), allow_tf32=True)
                 + grad_dt[:, None] * W_dt[None, :]
             )
             grad_x_ptrs_proj = (
