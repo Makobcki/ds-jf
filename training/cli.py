@@ -148,7 +148,8 @@ def main() -> None:
 
         from training.optim.scheduler import get_lr_scheduler
 
-        num_training_steps = num_epochs * max(1, len(dataloader))
+        steps_per_epoch = max(1, len(dataloader)) // max(1, grad_accum)
+        num_training_steps = num_epochs * steps_per_epoch
         warmup_pct = float(train_cfg["training"].get("warmup_percentage", 0.1))
         num_warmup_steps = max(1, int(num_training_steps * warmup_pct))
         scheduler = get_lr_scheduler(optimizer, num_warmup_steps, num_training_steps)
@@ -185,7 +186,7 @@ def main() -> None:
             gradient_accumulation_steps=grad_accum,
             log_interval=train_cfg["training"].get("logging", {}).get("log_interval", 10),
             profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
-            total_steps=num_training_steps // max(1, grad_accum),
+            total_steps=num_training_steps,
         )
 
         if args.resume:
@@ -339,7 +340,8 @@ def main() -> None:
 
         from training.optim.scheduler import get_lr_scheduler
 
-        num_training_steps = num_epochs * max(1, len(dataloader))
+        steps_per_epoch = max(1, len(dataloader)) // max(1, grad_accum)
+        num_training_steps = num_epochs * steps_per_epoch
         warmup_pct = float(train_cfg["training"].get("warmup_percentage", 0.1))
         num_warmup_steps = max(1, int(num_training_steps * warmup_pct))
         scheduler = get_lr_scheduler(optimizer, num_warmup_steps, num_training_steps)
@@ -389,7 +391,7 @@ def main() -> None:
             log_interval=train_cfg["training"].get("logging", {}).get("log_interval", 10),
             teacher_steps=dist_cfg.get("teacher_steps", 50),
             profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
-            total_steps=num_training_steps // max(1, grad_accum),
+            total_steps=num_training_steps,
         )
 
         logger.info("Starting Distillation training loop for %d epochs...", num_epochs)
