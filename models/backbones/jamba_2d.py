@@ -61,9 +61,12 @@ class CPAllGather(torch.autograd.Function):
         import torch.distributed as dist
 
         world_size = dist.get_world_size(group)
-        tensor_list = [torch.empty_like(x_local) for _ in range(world_size)]
-        dist.all_gather(tensor_list, x_local, group=group)
-        return torch.cat(tensor_list, dim=1)
+        batch_size, local_seq_len, dim = x_local.shape
+        out_tensor = torch.empty(
+            batch_size, local_seq_len * world_size, dim, dtype=x_local.dtype, device=x_local.device
+        )
+        dist.all_gather_into_tensor(out_tensor, x_local, group=group)
+        return out_tensor
 
     @staticmethod
     def backward(ctx: typing.Any, grad_output: torch.Tensor) -> tuple[torch.Tensor, None]:
@@ -667,34 +670,21 @@ class Jamba2DBackbone(nn.Module):
                     "NVFP8",
                 )
 
-                if torch.compiler.is_compiling():
-                    # Let AOT Autograd handle rematerialization instead of manual checkpoint
-                    x, r_loss = block(
+                with mxfp8_activation_checkpointing(use_mxfp8):
+                    x, r_loss = checkpoint(  # type: ignore
+                        block,
                         x,
-                        coords=coords,
-                        cond_emb=cond_emb,
-                        text_cond=text_cond,
-                        h=h,
-                        w=w,
+                        coords,
+                        cond_emb,
+                        text_cond,
+                        h,
+                        w,
+                        None,
+                        None,
+                        use_reentrant=True,
                     )
                     if r_loss is not None:
                         router_losses.append(r_loss)
-                else:
-                    with mxfp8_activation_checkpointing(use_mxfp8):
-                        x, r_loss = checkpoint(  # type: ignore
-                            block,
-                            x,
-                            coords,
-                            cond_emb,
-                            text_cond,
-                            h,
-                            w,
-                            None,
-                            None,
-                            use_reentrant=False,
-                        )
-                        if r_loss is not None:
-                            router_losses.append(r_loss)
             else:
                 x, r_loss = block(
                     x,
