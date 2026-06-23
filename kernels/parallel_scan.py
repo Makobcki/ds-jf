@@ -18,9 +18,33 @@ def _fused_scan_fwd_kernel(
     D: tl.constexpr,
     N: tl.constexpr,
     BLOCK_N: tl.constexpr,
+    B2: tl.constexpr,
+    stride_b1_x,
+    stride_b2_x,
+    stride_l_x,
+    stride_d_x,
+    stride_b1_dt,
+    stride_b2_dt,
+    stride_l_dt,
+    stride_d_dt,
+    stride_b1_B,
+    stride_b2_B,
+    stride_l_B,
+    stride_n_B,
+    stride_b1_C,
+    stride_b2_C,
+    stride_l_C,
+    stride_n_C,
+    stride_b1_out,
+    stride_b2_out,
+    stride_l_out,
+    stride_d_out,
 ):
     batch_idx = tl.program_id(0)
     d_idx = tl.program_id(1)
+
+    b1_idx = batch_idx // B2
+    b2_idx = batch_idx % B2
 
     n_offsets = tl.arange(0, BLOCK_N)
     mask_n = n_offsets < N
@@ -31,27 +55,21 @@ def _fused_scan_fwd_kernel(
 
     h = tl.zeros((BLOCK_N,), dtype=tl.float32)
 
-    stride_b_x = seq_len * D
-    stride_l_x = D
+    x_base = x_ptr + b1_idx * stride_b1_x + b2_idx * stride_b2_x + d_idx * stride_d_x
+    dt_base = dt_ptr + b1_idx * stride_b1_dt + b2_idx * stride_b2_dt + d_idx * stride_d_dt
+    out_base = out_ptr + b1_idx * stride_b1_out + b2_idx * stride_b2_out + d_idx * stride_d_out
 
-    stride_b_B = seq_len * N
-    stride_l_B = N
-
-    x_base = x_ptr + batch_idx * stride_b_x + d_idx
-    dt_base = dt_ptr + batch_idx * stride_b_x + d_idx
-    out_base = out_ptr + batch_idx * stride_b_x + d_idx
-
-    B_base = B_ptr + batch_idx * stride_b_B + n_offsets
-    C_base = C_ptr + batch_idx * stride_b_B + n_offsets
+    B_base = B_ptr + b1_idx * stride_b1_B + b2_idx * stride_b2_B + n_offsets * stride_n_B
+    C_base = C_ptr + b1_idx * stride_b1_C + b2_idx * stride_b2_C + n_offsets * stride_n_C
 
     for t in range(seq_len):
         x_val = tl.load(x_base + t * stride_l_x).to(tl.float32)
-        dt_val = tl.load(dt_base + t * stride_l_x).to(tl.float32)
+        dt_val = tl.load(dt_base + t * stride_l_dt).to(tl.float32)
 
         dt_soft = tl.where(dt_val > 20.0, dt_val, tl.log(1.0 + tl.exp(dt_val)))
 
         B_val = tl.load(B_base + t * stride_l_B, mask=mask_n, other=0.0).to(tl.float32)
-        C_val = tl.load(C_base + t * stride_l_B, mask=mask_n, other=0.0).to(tl.float32)
+        C_val = tl.load(C_base + t * stride_l_C, mask=mask_n, other=0.0).to(tl.float32)
 
         dA = tl.exp(dt_soft * A_neg)
         dB_x = dt_soft * B_val * x_val
@@ -59,7 +77,7 @@ def _fused_scan_fwd_kernel(
         h = dA * h + dB_x
         y = tl.sum(h * C_val, axis=0)
 
-        tl.store(out_base + t * stride_l_x, y)
+        tl.store(out_base + t * stride_l_out, y)
 
 
 @triton.jit
@@ -76,9 +94,25 @@ def _fused_recompute_fwd_kernel(
     BLOCK_N: tl.constexpr,
     CHUNK_SIZE: tl.constexpr,
     num_chunks: tl.constexpr,
+    B2: tl.constexpr,
+    stride_b1_x,
+    stride_b2_x,
+    stride_l_x,
+    stride_d_x,
+    stride_b1_dt,
+    stride_b2_dt,
+    stride_l_dt,
+    stride_d_dt,
+    stride_b1_B,
+    stride_b2_B,
+    stride_l_B,
+    stride_n_B,
 ):
     batch_idx = tl.program_id(0)
     d_idx = tl.program_id(1)
+
+    b1_idx = batch_idx // B2
+    b2_idx = batch_idx % B2
 
     n_offsets = tl.arange(0, BLOCK_N)
     mask_n = n_offsets < N
@@ -89,25 +123,19 @@ def _fused_recompute_fwd_kernel(
 
     h = tl.zeros((BLOCK_N,), dtype=tl.float32)
 
-    stride_b_x = seq_len * D
-    stride_l_x = D
-
-    stride_b_B = seq_len * N
-    stride_l_B = N
-
     stride_b_c = D * num_chunks * N
     stride_d_c = num_chunks * N
     stride_c_c = N
 
-    x_base = x_ptr + batch_idx * stride_b_x + d_idx
-    dt_base = dt_ptr + batch_idx * stride_b_x + d_idx
-    B_base = B_ptr + batch_idx * stride_b_B + n_offsets
+    x_base = x_ptr + b1_idx * stride_b1_x + b2_idx * stride_b2_x + d_idx * stride_d_x
+    dt_base = dt_ptr + b1_idx * stride_b1_dt + b2_idx * stride_b2_dt + d_idx * stride_d_dt
+    B_base = B_ptr + b1_idx * stride_b1_B + b2_idx * stride_b2_B + n_offsets * stride_n_B
 
     chunk_states_base = chunk_states_ptr + batch_idx * stride_b_c + d_idx * stride_d_c + n_offsets
 
     for t in range(seq_len):
         x_val = tl.load(x_base + t * stride_l_x).to(tl.float32)
-        dt_val = tl.load(dt_base + t * stride_l_x).to(tl.float32)
+        dt_val = tl.load(dt_base + t * stride_l_dt).to(tl.float32)
 
         dt_soft = tl.where(dt_val > 20.0, dt_val, tl.log(1.0 + tl.exp(dt_val)))
         B_val = tl.load(B_base + t * stride_l_B, mask=mask_n, other=0.0).to(tl.float32)
@@ -143,9 +171,49 @@ def _fused_scan_bwd_kernel(
     BLOCK_N: tl.constexpr,
     CHUNK_SIZE: tl.constexpr,
     num_chunks: tl.constexpr,
+    B2: tl.constexpr,
+    stride_b1_x,
+    stride_b2_x,
+    stride_l_x,
+    stride_d_x,
+    stride_b1_dt,
+    stride_b2_dt,
+    stride_l_dt,
+    stride_d_dt,
+    stride_b1_B,
+    stride_b2_B,
+    stride_l_B,
+    stride_n_B,
+    stride_b1_C,
+    stride_b2_C,
+    stride_l_C,
+    stride_n_C,
+    stride_b1_dy,
+    stride_b2_dy,
+    stride_l_dy,
+    stride_d_dy,
+    stride_b1_gx,
+    stride_b2_gx,
+    stride_l_gx,
+    stride_d_gx,
+    stride_b1_gdt,
+    stride_b2_gdt,
+    stride_l_gdt,
+    stride_d_gdt,
+    stride_b1_gB,
+    stride_b2_gB,
+    stride_l_gB,
+    stride_n_gB,
+    stride_b1_gC,
+    stride_b2_gC,
+    stride_l_gC,
+    stride_n_gC,
 ):
     batch_idx = tl.program_id(0)
     d_idx = tl.program_id(1)
+
+    b1_idx = batch_idx // B2
+    b2_idx = batch_idx % B2
 
     n_offsets = tl.arange(0, BLOCK_N)
     mask_n = n_offsets < N
@@ -153,12 +221,6 @@ def _fused_scan_bwd_kernel(
     A_ptr_d = A_ptr + d_idx * N + n_offsets
     A_log = tl.load(A_ptr_d, mask=mask_n, other=0.0).to(tl.float32)
     A_neg = -tl.exp(A_log)
-
-    stride_b_x = seq_len * D
-    stride_l_x = D
-
-    stride_b_B = seq_len * N
-    stride_l_B = N
 
     stride_b_c = D * num_chunks * N
     stride_d_c = num_chunks * N
@@ -168,18 +230,24 @@ def _fused_scan_bwd_kernel(
     stride_d_w = CHUNK_SIZE * N
     stride_l_w = N
 
-    x_base = x_ptr + batch_idx * stride_b_x + d_idx
-    dt_base = dt_ptr + batch_idx * stride_b_x + d_idx
-    dy_base = dy_ptr + batch_idx * stride_b_x + d_idx
+    x_base = x_ptr + b1_idx * stride_b1_x + b2_idx * stride_b2_x + d_idx * stride_d_x
+    dt_base = dt_ptr + b1_idx * stride_b1_dt + b2_idx * stride_b2_dt + d_idx * stride_d_dt
+    dy_base = dy_ptr + b1_idx * stride_b1_dy + b2_idx * stride_b2_dy + d_idx * stride_d_dy
 
-    grad_x_base = grad_x_ptr + batch_idx * stride_b_x + d_idx
-    grad_dt_base = grad_dt_ptr + batch_idx * stride_b_x + d_idx
+    grad_x_base = grad_x_ptr + b1_idx * stride_b1_gx + b2_idx * stride_b2_gx + d_idx * stride_d_gx
+    grad_dt_base = (
+        grad_dt_ptr + b1_idx * stride_b1_gdt + b2_idx * stride_b2_gdt + d_idx * stride_d_gdt
+    )
 
-    B_base = B_ptr + batch_idx * stride_b_B + n_offsets
-    C_base = C_ptr + batch_idx * stride_b_B + n_offsets
+    B_base = B_ptr + b1_idx * stride_b1_B + b2_idx * stride_b2_B + n_offsets * stride_n_B
+    C_base = C_ptr + b1_idx * stride_b1_C + b2_idx * stride_b2_C + n_offsets * stride_n_C
 
-    grad_B_base = grad_B_ptr + batch_idx * stride_b_B + n_offsets
-    grad_C_base = grad_C_ptr + batch_idx * stride_b_B + n_offsets
+    grad_B_base = (
+        grad_B_ptr + b1_idx * stride_b1_gB + b2_idx * stride_b2_gB + n_offsets * stride_n_gB
+    )
+    grad_C_base = (
+        grad_C_ptr + b1_idx * stride_b1_gC + b2_idx * stride_b2_gC + n_offsets * stride_n_gC
+    )
     grad_A_base = grad_A_ptr + d_idx * N + n_offsets
 
     chunk_states_base = chunk_states_ptr + batch_idx * stride_b_c + d_idx * stride_d_c + n_offsets
@@ -199,7 +267,7 @@ def _fused_scan_bwd_kernel(
 
         for t in range(chunk_start, chunk_end):
             x_val = tl.load(x_base + t * stride_l_x).to(tl.float32)
-            dt_val = tl.load(dt_base + t * stride_l_x).to(tl.float32)
+            dt_val = tl.load(dt_base + t * stride_l_dt).to(tl.float32)
             B_val = tl.load(B_base + t * stride_l_B, mask=mask_n, other=0.0).to(tl.float32)
 
             dt_soft = tl.where(dt_val > 20.0, dt_val, tl.log(1.0 + tl.exp(dt_val)))
@@ -210,8 +278,8 @@ def _fused_scan_bwd_kernel(
             tl.store(h_workspace_base + (t - chunk_start) * stride_l_w, h, mask=mask_n)
 
         for t in range(chunk_end - 1, chunk_start - 1, -1):
-            dY = tl.load(dy_base + t * stride_l_x).to(tl.float32)
-            C_val = tl.load(C_base + t * stride_l_B, mask=mask_n, other=0.0).to(tl.float32)
+            dY = tl.load(dy_base + t * stride_l_dy).to(tl.float32)
+            C_val = tl.load(C_base + t * stride_l_C, mask=mask_n, other=0.0).to(tl.float32)
 
             dh_t = dY * C_val + dh
 
@@ -224,7 +292,7 @@ def _fused_scan_bwd_kernel(
                 h_prev = tl.zeros((BLOCK_N,), dtype=tl.float32)
 
             x_val = tl.load(x_base + t * stride_l_x).to(tl.float32)
-            dt_val = tl.load(dt_base + t * stride_l_x).to(tl.float32)
+            dt_val = tl.load(dt_base + t * stride_l_dt).to(tl.float32)
             B_val = tl.load(B_base + t * stride_l_B, mask=mask_n, other=0.0).to(tl.float32)
 
             dt_soft = tl.where(dt_val > 20.0, dt_val, tl.log(1.0 + tl.exp(dt_val)))
@@ -251,11 +319,11 @@ def _fused_scan_bwd_kernel(
 
             dh = dh_t * dA_t
 
-            tl.atomic_add(grad_B_base + t * stride_l_B, d_B, mask=mask_n)
-            tl.atomic_add(grad_C_base + t * stride_l_B, d_C, mask=mask_n)
+            tl.atomic_add(grad_B_base + t * stride_l_gB, d_B, mask=mask_n)
+            tl.atomic_add(grad_C_base + t * stride_l_gC, d_C, mask=mask_n)
 
-            tl.store(grad_x_base + t * stride_l_x, d_x)
-            tl.store(grad_dt_base + t * stride_l_x, d_dt)
+            tl.store(grad_x_base + t * stride_l_gx, d_x)
+            tl.store(grad_dt_base + t * stride_l_gdt, d_dt)
 
     tl.atomic_add(grad_A_base, d_A_accum, mask=mask_n)
 
@@ -264,19 +332,23 @@ def _fused_scan_bwd_kernel(
 def fused_mamba_scan_1d_op(
     x: torch.Tensor, dt: torch.Tensor, A: torch.Tensor, B: torch.Tensor, C: torch.Tensor
 ) -> torch.Tensor:
-    x = x.contiguous()
-    dt = dt.contiguous()
-    A = A.contiguous()
-    B = B.contiguous()
-    C = C.contiguous()
+    # Intentionally removed .contiguous() to support strided tensors
 
-    B_batch, L, D = x.shape
+    if x.ndim == 3:
+        x = x.unsqueeze(1)
+        dt = dt.unsqueeze(1)
+        B = B.unsqueeze(1)
+        C = C.unsqueeze(1)
+
+    B1, B2, L, D = x.shape
     N = A.shape[1]
 
+    # Note: `y` should be returned as 3D if input was 3D.
+    # We allocate 4D for the kernel, then squeeze later if needed.
     y = torch.empty_like(x)
 
     BLOCK_N = triton.next_power_of_2(N)
-    grid = (B_batch, D)
+    grid = (B1 * B2, D)
 
     _fused_scan_fwd_kernel[grid](  # type: ignore
         x,
@@ -285,11 +357,36 @@ def fused_mamba_scan_1d_op(
         B,
         C,
         y,
-        L,
-        D,
-        N,
+        L,  # pyright: ignore
+        D,  # pyright: ignore
+        N,  # pyright: ignore
         BLOCK_N=BLOCK_N,  # pyright: ignore
+        B2=B2,  # pyright: ignore
+        stride_b1_x=x.stride(0),
+        stride_b2_x=x.stride(1),
+        stride_l_x=x.stride(2),
+        stride_d_x=x.stride(3),
+        stride_b1_dt=dt.stride(0),
+        stride_b2_dt=dt.stride(1),
+        stride_l_dt=dt.stride(2),
+        stride_d_dt=dt.stride(3),
+        stride_b1_B=B.stride(0),
+        stride_b2_B=B.stride(1),
+        stride_l_B=B.stride(2),
+        stride_n_B=B.stride(3),
+        stride_b1_C=C.stride(0),
+        stride_b2_C=C.stride(1),
+        stride_l_C=C.stride(2),
+        stride_n_C=C.stride(3),
+        stride_b1_out=y.stride(0),
+        stride_b2_out=y.stride(1),
+        stride_l_out=y.stride(2),
+        stride_d_out=y.stride(3),
     )
+
+    if y.shape[1] == 1 and y.stride(1) != 0:
+        y = y.squeeze(1)
+
     return y
 
 
@@ -310,19 +407,28 @@ def _fused_mamba_scan_1d_backward(
     torch.Tensor | None,
 ]:
     x, dt, A, B, C = ctx.saved_tensors
-    grad_y = grad_y.contiguous()
 
-    B_batch, L, D = x.shape
+    # Store original shape for returning gradients
+    orig_x_shape = x.shape
+
+    if x.ndim == 3:
+        x = x.unsqueeze(1)
+        dt = dt.unsqueeze(1)
+        B = B.unsqueeze(1)
+        C = C.unsqueeze(1)
+        grad_y = grad_y.unsqueeze(1)
+
+    B1, B2, L, D = x.shape
     N = A.shape[1]
 
     CHUNK_SIZE = 32
     num_chunks = (L + CHUNK_SIZE - 1) // CHUNK_SIZE
 
-    chunk_states = torch.empty((B_batch, D, num_chunks, N), device=x.device, dtype=torch.float32)
-    h_workspace = torch.empty((B_batch, D, CHUNK_SIZE, N), device=x.device, dtype=torch.float32)
+    chunk_states = torch.empty((B1 * B2, D, num_chunks, N), device=x.device, dtype=torch.float32)
+    h_workspace = torch.empty((B1 * B2, D, CHUNK_SIZE, N), device=x.device, dtype=torch.float32)
 
     BLOCK_N = triton.next_power_of_2(N)
-    grid = (B_batch, D)
+    grid = (B1 * B2, D)
 
     _fused_recompute_fwd_kernel[grid](  # type: ignore
         x,
@@ -331,12 +437,25 @@ def _fused_mamba_scan_1d_backward(
         B,
         C,
         chunk_states,
-        L,
-        D,
-        N,
+        L,  # pyright: ignore
+        D,  # pyright: ignore
+        N,  # pyright: ignore
         BLOCK_N=BLOCK_N,
         CHUNK_SIZE=CHUNK_SIZE,  # type: ignore
         num_chunks=num_chunks,
+        B2=B2,  # pyright: ignore
+        stride_b1_x=x.stride(0),
+        stride_b2_x=x.stride(1),
+        stride_l_x=x.stride(2),
+        stride_d_x=x.stride(3),
+        stride_b1_dt=dt.stride(0),
+        stride_b2_dt=dt.stride(1),
+        stride_l_dt=dt.stride(2),
+        stride_d_dt=dt.stride(3),
+        stride_b1_B=B.stride(0),
+        stride_b2_B=B.stride(1),
+        stride_l_B=B.stride(2),
+        stride_n_B=B.stride(3),
     )
 
     grad_x = torch.empty_like(x)
@@ -360,17 +479,60 @@ def _fused_mamba_scan_1d_backward(
         grad_A,
         grad_B,
         grad_C,
-        L,
-        D,
-        N,
+        L,  # pyright: ignore
+        D,  # pyright: ignore
+        N,  # pyright: ignore
         BLOCK_N=BLOCK_N,
         CHUNK_SIZE=CHUNK_SIZE,  # type: ignore
         num_chunks=num_chunks,
+        B2=B2,  # pyright: ignore
+        stride_b1_x=x.stride(0),
+        stride_b2_x=x.stride(1),
+        stride_l_x=x.stride(2),
+        stride_d_x=x.stride(3),
+        stride_b1_dt=dt.stride(0),
+        stride_b2_dt=dt.stride(1),
+        stride_l_dt=dt.stride(2),
+        stride_d_dt=dt.stride(3),
+        stride_b1_B=B.stride(0),
+        stride_b2_B=B.stride(1),
+        stride_l_B=B.stride(2),
+        stride_n_B=B.stride(3),
+        stride_b1_C=C.stride(0),
+        stride_b2_C=C.stride(1),
+        stride_l_C=C.stride(2),
+        stride_n_C=C.stride(3),
+        stride_b1_dy=grad_y.stride(0),
+        stride_b2_dy=grad_y.stride(1),
+        stride_l_dy=grad_y.stride(2),
+        stride_d_dy=grad_y.stride(3),
+        stride_b1_gx=grad_x.stride(0),
+        stride_b2_gx=grad_x.stride(1),
+        stride_l_gx=grad_x.stride(2),
+        stride_d_gx=grad_x.stride(3),
+        stride_b1_gdt=grad_dt.stride(0),
+        stride_b2_gdt=grad_dt.stride(1),
+        stride_l_gdt=grad_dt.stride(2),
+        stride_d_gdt=grad_dt.stride(3),
+        stride_b1_gB=grad_B.stride(0),
+        stride_b2_gB=grad_B.stride(1),
+        stride_l_gB=grad_B.stride(2),
+        stride_n_gB=grad_B.stride(3),
+        stride_b1_gC=grad_C.stride(0),
+        stride_b2_gC=grad_C.stride(1),
+        stride_l_gC=grad_C.stride(2),
+        stride_n_gC=grad_C.stride(3),
     )
 
     grad_A = grad_A.to(A.dtype)
     grad_B = grad_B.to(B.dtype)
     grad_C = grad_C.to(C.dtype)
+
+    if len(orig_x_shape) == 3:
+        grad_x = grad_x.squeeze(1)
+        grad_dt = grad_dt.squeeze(1)
+        grad_B = grad_B.squeeze(1)
+        grad_C = grad_C.squeeze(1)
 
     return grad_x, grad_dt, grad_A, grad_B, grad_C
 
@@ -390,13 +552,13 @@ def fused_mamba_scan_1d(x, dt, A, B, C):
     """Fully fused discrete associative scan for Mamba.
 
     Expects:
-    x: (B, L, D)
-    dt: (B, L, D)
+    x: (B, L, D) or (B1, B2, L, D)
+    dt: (B, L, D) or (B1, B2, L, D)
     A: (D, N)
-    B: (B, L, N)
-    C: (B, L, N)
+    B: (B, L, N) or (B1, B2, L, N)
+    C: (B, L, N) or (B1, B2, L, N)
 
     Returns:
-    y: (B, L, D)
+    y: matching shape of x
     """
     return fused_mamba_scan_1d_op(x, dt, A, B, C)

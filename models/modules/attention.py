@@ -476,6 +476,10 @@ class RingAttention(nn.Module):
         curr_k = k
         curr_v = v
 
+        if world_size > 1:
+            buffer_k = torch.empty_like(curr_k)
+            buffer_v = torch.empty_like(curr_v)
+
         for step in range(world_size):
             scores = torch.matmul(q, curr_k.transpose(-1, -2)) * self.scale
             block_max = torch.max(scores, dim=-1, keepdim=True).values
@@ -493,8 +497,8 @@ class RingAttention(nn.Module):
             local_max = new_max
 
             if step < world_size - 1:
-                next_k = torch.empty_like(curr_k)
-                next_v = torch.empty_like(curr_v)
+                next_k = buffer_k
+                next_v = buffer_v
 
                 reqs = [
                     dist.irecv(next_k, src=prev_rank, group=group),
@@ -506,8 +510,8 @@ class RingAttention(nn.Module):
                     if req is not None:
                         req.wait()
 
-                curr_k = next_k
-                curr_v = next_v
+                curr_k, buffer_k = next_k, curr_k
+                curr_v, buffer_v = next_v, curr_v
 
         out = local_out / (local_sum + 1e-6)
         out = out.transpose(1, 2).contiguous().view(batch_size, seq_len, self.inner_dim)

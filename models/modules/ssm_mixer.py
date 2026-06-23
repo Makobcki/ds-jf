@@ -106,20 +106,19 @@ class Mamba2DMixer(nn.Module):
 
     def _run_scan(self, x_flat: torch.Tensor, reverse: bool = False) -> torch.Tensor:
         """Helper to run v1 parallel scan."""
-        b, l1, l2, d = x_flat.shape
-        x_batched = x_flat.view(b * l1, l2, d)
+        x_batched = x_flat
 
         if reverse:
-            x_batched = torch.flip(x_batched, dims=[1])
+            x_batched = torch.flip(x_batched, dims=[2])
 
         proj = self.x_proj(x_batched)
         dt = self.dt_proj(x_batched)
         out_batched = self._associative_scan_1d(x_batched, dt, self.A_log, proj, proj)
 
         if reverse:
-            out_batched = torch.flip(out_batched, dims=[1])
+            out_batched = torch.flip(out_batched, dims=[2])
 
-        return out_batched.view(b, l1, l2, d)
+        return out_batched
 
     def _associative_scan_1d(
         self, x: torch.Tensor, dt: torch.Tensor, A: torch.Tensor, B: torch.Tensor, C: torch.Tensor
@@ -168,7 +167,7 @@ class Mamba2DMixer(nn.Module):
         """
         batch_size, channels, h, w = x.shape
         # Reshape to channels last
-        x_perm = x.permute(0, 2, 3, 1).contiguous()  # (B, H, W, C)
+        x_perm = x.permute(0, 2, 3, 1)  # (B, H, W, C)
 
         # 1. Input projection
         projected = x_perm if pre_projected else self.in_proj(x_perm)  # (B, H, W, 2 * inner_dim)
@@ -176,7 +175,7 @@ class Mamba2DMixer(nn.Module):
         x_inner, gate = projected.chunk(2, dim=-1)
 
         # 2. Local 2D Convolution for high-frequency features
-        x_conv_in = x_inner.permute(0, 3, 1, 2).contiguous()  # (B, inner_dim, H, W)
+        x_conv_in = x_inner.permute(0, 3, 1, 2)  # (B, inner_dim, H, W)
         x_conv_out = self.conv2d(x_conv_in)
         x_conv_out = nn.functional.silu(x_conv_out)  # Activation
 
@@ -184,7 +183,7 @@ class Mamba2DMixer(nn.Module):
         if self.ssm_version == "ssd":
             from kernels.fused_scan_2d import fused_2d_scan
 
-            x_grid = x_conv_out.permute(0, 2, 3, 1).contiguous()
+            x_grid = x_conv_out.permute(0, 2, 3, 1)
 
             # Fused discretization scan
             fused = fused_2d_scan(
@@ -196,14 +195,14 @@ class Mamba2DMixer(nn.Module):
                 self.dt_bias,
                 self.head_dim,
             )
-            fused = fused.view(batch_size, h, w, self.inner_dim).clone()
+            fused = fused.reshape(batch_size, h, w, self.inner_dim).clone()
         else:
             # Horizontal scan: (B, H, W, D) -> sequence length is W
-            x_flat_h = x_conv_out.permute(0, 2, 3, 1).contiguous()  # (B, H, W, inner_dim)
+            x_flat_h = x_conv_out.permute(0, 2, 3, 1)  # (B, H, W, inner_dim)
             h_out = self._run_scan(x_flat_h)
 
             # Vertical scan: (B, W, H, D) -> sequence length is H
-            x_flat_v = x_conv_out.permute(0, 3, 2, 1).contiguous()  # (B, W, H, inner_dim)
+            x_flat_v = x_conv_out.permute(0, 3, 2, 1)  # (B, W, H, inner_dim)
             v_out = self._run_scan(x_flat_v)
 
             # Reversed scans if 4 directions
@@ -216,41 +215,37 @@ class Mamba2DMixer(nn.Module):
                 num_routes = routing_weights.shape[-1]
                 if num_routes == 4 and self.scan_directions == 4:
                     h_out = h_out * routing_weights[:, 0].view(-1, 1, 1, 1)
-                    v_out = v_out.permute(0, 2, 1, 3).contiguous() * routing_weights[:, 1].view(
+                    v_out = v_out.permute(0, 2, 1, 3) * routing_weights[:, 1].view(-1, 1, 1, 1)
+                    h_out_rev = h_out_rev * routing_weights[:, 2].view(-1, 1, 1, 1)
+                    v_out_rev = v_out_rev.permute(0, 2, 1, 3) * routing_weights[:, 3].view(
                         -1, 1, 1, 1
                     )
-                    h_out_rev = h_out_rev * routing_weights[:, 2].view(-1, 1, 1, 1)
-                    v_out_rev = v_out_rev.permute(0, 2, 1, 3).contiguous() * routing_weights[
-                        :, 3
-                    ].view(-1, 1, 1, 1)
                     fused = h_out + v_out + h_out_rev + v_out_rev
                 else:
                     # Fallback if routing weights has fewer routes
                     h_out = h_out * routing_weights[:, 0].view(-1, 1, 1, 1)
-                    v_out = v_out.permute(0, 2, 1, 3).contiguous() * routing_weights[:, 1].view(
-                        -1, 1, 1, 1
-                    )
+                    v_out = v_out.permute(0, 2, 1, 3) * routing_weights[:, 1].view(-1, 1, 1, 1)
                     fused = h_out + v_out
                     if self.scan_directions == 4:
                         h_out_rev = h_out_rev * routing_weights[:, 0].view(-1, 1, 1, 1)
-                        v_out_rev = v_out_rev.permute(0, 2, 1, 3).contiguous() * routing_weights[
-                            :, 1
-                        ].view(-1, 1, 1, 1)
+                        v_out_rev = v_out_rev.permute(0, 2, 1, 3) * routing_weights[:, 1].view(
+                            -1, 1, 1, 1
+                        )
                         fused = fused + h_out_rev + v_out_rev
             else:
                 if self.scan_directions == 4:
                     fused = (
                         h_out
-                        + v_out.permute(0, 2, 1, 3).contiguous()
+                        + v_out.permute(0, 2, 1, 3)
                         + h_out_rev
-                        + v_out_rev.permute(0, 2, 1, 3).contiguous()
+                        + v_out_rev.permute(0, 2, 1, 3)
                     )
                 else:
-                    fused = h_out + v_out.permute(0, 2, 1, 3).contiguous()
+                    fused = h_out + v_out.permute(0, 2, 1, 3)
 
         # Apply gate and output projection
         fused = fused * nn.functional.silu(gate)
         output = self.out_proj(fused)  # (B, H, W, dim)
 
         # Back to (B, C, H, W)
-        return output.permute(0, 3, 1, 2).contiguous()
+        return output.permute(0, 3, 1, 2)

@@ -143,9 +143,14 @@ def fp8_gemm(
             # scale_a and scale_b must be float32 scalars on CUDA
             sa = scale_a.float().cuda() if not scale_a.is_cuda else scale_a.float()
             sb = scale_b.float().cuda() if not scale_b.is_cuda else scale_b.float()
+
+            # _scaled_mm requires row-major contiguous inputs
+            a_contig = a if a.is_contiguous() else a.contiguous()
+            b_contig = b if b.is_contiguous() else b.contiguous()
+
             out = torch._scaled_mm(  # type: ignore
-                a,
-                b.T,
+                a_contig,
+                b_contig.T,
                 scale_a=sa,
                 scale_b=sb,
                 out_dtype=out_dtype,
@@ -173,8 +178,10 @@ try:
     ) -> tuple[torch.Tensor, torch.Tensor]:
         amax = x.abs().max().float()
         scale = (amax / 448.0).clamp(min=1e-12)
-        x_scaled = (x.float() / scale).clamp(-448.0, 448.0)
-        return x_scaled.to(fp8_dtype), scale
+        x_float = x.float()
+        x_float.div_(scale)
+        x_float.clamp_(-448.0, 448.0)
+        return x_float.to(fp8_dtype), scale
 
     @_quantize_ste_op.register_fake
     def _quantize_ste_fake(
@@ -188,11 +195,9 @@ try:
         ctx: typing.Any, grad_fp8: torch.Tensor, grad_scale: torch.Tensor
     ) -> tuple[torch.Tensor, None]:
         scale = ctx.saved_tensors[0]
-        grad_x = (
-            grad_fp8.to(torch.float32)
-            .mul(scale)
-            .to(grad_fp8.dtype if grad_fp8.dtype != _FP8_DTYPE else torch.float32)
-        )
+        grad_x = grad_fp8.to(torch.float32)
+        grad_x.mul_(scale)
+        grad_x = grad_x.to(grad_fp8.dtype if grad_fp8.dtype != _FP8_DTYPE else torch.float32)
         return grad_x, None
 
     _quantize_ste_op.register_autograd(
@@ -218,11 +223,9 @@ class _StraightThroughQuantize(torch.autograd.Function):
         ctx: typing.Any, grad_fp8: torch.Tensor, grad_scale: torch.Tensor
     ) -> tuple[torch.Tensor, None]:
         (scale,) = ctx.saved_tensors
-        grad_x = (
-            grad_fp8.to(torch.float32)
-            .mul(scale)
-            .to(grad_fp8.dtype if grad_fp8.dtype != _FP8_DTYPE else torch.float32)
-        )
+        grad_x = grad_fp8.to(torch.float32)
+        grad_x.mul_(scale)
+        grad_x = grad_x.to(grad_fp8.dtype if grad_fp8.dtype != _FP8_DTYPE else torch.float32)
         return grad_x, None
 
 

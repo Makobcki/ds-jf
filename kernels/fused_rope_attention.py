@@ -275,9 +275,9 @@ def fused_rope_attention_op(
             Z,
             H,
             N_CTX,
-            BLOCK_M=BLOCK_M,
+            BLOCK_M=BLOCK_M,  # pyright: ignore
             BLOCK_N=BLOCK_N,  # pyright: ignore
-            HEAD_DIM=HEAD_DIM,
+            HEAD_DIM=HEAD_DIM,  # pyright: ignore
             HEAD_DIM_HALF=HEAD_DIM // 2,  # pyright: ignore
         )
     except Exception as e:

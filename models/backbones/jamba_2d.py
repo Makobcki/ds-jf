@@ -656,7 +656,7 @@ class Jamba2DBackbone(nn.Module):
             if (
                 self.training
                 and block.drop_path_mode == "packing"
-                and torch.rand(1).item() < block.drop_path_rate
+                and torch.rand(1).item() < block.drop_path_rate  # pyright: ignore
             ):  # type: ignore
                 continue
 

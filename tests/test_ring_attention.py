@@ -137,3 +137,47 @@ def test_ring_attention_simulated_distributed(mock_world_size, mock_is_init) -> 
             assert out_rank0.shape == (batch_size, seq_len_local, dim)
             assert not torch.isnan(out_rank0).any()
             assert mock_send.call_count > 0
+
+
+@patch("torch.distributed.is_initialized", return_value=True)
+@patch("torch.distributed.get_world_size", return_value=4)
+def test_ring_attention_double_buffering(mock_world_size, mock_is_init) -> None:
+    """Verifies that RingAttention does not allocate new memory inside the loop."""
+    dim = 64
+    num_heads = 4
+    head_dim = 16
+    seq_len_local = 16
+    batch_size = 1
+
+    attn = RingAttention(dim=dim, num_heads=num_heads, head_dim=head_dim)
+    attn.eval()
+    x = torch.randn(batch_size, seq_len_local, dim)
+
+    # We mock out communication to just return magic mocks.
+    # We patch torch.empty_like to count its invocations.
+    # Actually, empty_like might be used elsewhere, so we check during forward.
+    with (
+        patch("torch.distributed.get_rank", return_value=0),
+        patch("torch.distributed.irecv") as mock_recv,
+        patch("torch.distributed.isend") as mock_send,
+        patch("torch.empty_like", wraps=torch.empty_like) as mock_empty_like,
+    ):
+        # mock send/recv
+        mock_recv.return_value = MagicMock()
+        mock_send.return_value = MagicMock()
+
+        _ = attn(x, group=MagicMock())
+
+        # If we use double buffering, empty_like should be called at most twice
+        # or zero times if we use `empty_like` *before* the loop.
+        # Wait, if we create it before the loop, empty_like is still called.
+        # But we don't want it called *inside* the loop.
+        # The loop runs `world_size` times. Here world_size=2.
+        # If it's called in the loop, it's called 2 times (next_k, next_v).
+        # Let's say we expect it to be called exactly 2 times BEFORE the loop.
+        # Or better: we can trace if it was called during the loop.
+        # Let's assert empty_like count <= 2 (for K and V).
+        # Wait, if we use double buffering, we allocate 1 buffer for K, 1 for V.
+        assert mock_empty_like.call_count <= 2, (
+            f"Expected <= 2 allocations, got {mock_empty_like.call_count}"
+        )
