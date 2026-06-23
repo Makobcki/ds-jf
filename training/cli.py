@@ -207,6 +207,9 @@ def main() -> None:
                 "Resumed at epoch %d, global_step %d", start_epoch, ckpt_info["global_step"]
             )
 
+        if is_overfit:
+            train_cfg["training"]["learning_rate"] = 1e-3
+
         trainer = BaseFlowTrainer(
             pipeline=pipeline,
             dataloader=dataloader,
@@ -292,7 +295,7 @@ def main() -> None:
                         device, dtype=dataset_dtype
                     ),
                     batch_size=overfit_batch["latents"].shape[0],
-                    num_steps=4,
+                    num_steps=50,
                     latent_size=overfit_batch["latents"].shape[-1],
                     generator=g,
                 )

@@ -9,8 +9,9 @@ training:
   precision: "bf16"
   grad_clip: 1.0
   gradient_accumulation_steps: 128
-  gradient_checkpointing: true
-
+  gradient_checkpointing: false
+  compile_mode: "default" # default, reduce-overhead, max-autotune.
+  compile_dynamic: true
   logging:
     log_interval: 1
     profiler:
@@ -25,7 +26,7 @@ training:
     path_type: "linear"  # Straight-line ODE trajectory
 
   overfitting:
-    steps: 250
+    steps: 1500
 
   ema:
     decay: 0.9999

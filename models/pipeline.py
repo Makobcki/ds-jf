@@ -468,6 +468,8 @@ class DSJFPipeline(nn.Module):
                 v_double = self.backbone(
                     z_double, t.expand(z_double.shape[0]), cond_double, **kwargs
                 )
+                if isinstance(v_double, tuple):
+                    v_double = v_double[0]
                 v_cond, v_uncond = v_double.chunk(2, dim=0)
                 return v_uncond + cfg_scale * (v_cond - v_uncond)
 
