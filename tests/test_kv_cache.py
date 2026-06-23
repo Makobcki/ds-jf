@@ -77,3 +77,29 @@ def test_kv_cache_mxfp8() -> None:
         out_k2[..., n1:, :].flatten(), k2.flatten(), dim=0
     )
     assert cos_sim_append.item() > 0.95
+
+
+def test_kv_cache_zero_copy_update() -> None:
+    """Verifies that KVCache uses pre-allocated buffers and zero-copy updates."""
+    max_len = 128
+    b, h, d = 2, 4, 64
+    cache = KVCache(precision="BF16", max_seq_len=max_len)
+
+    # Initial update
+    k1 = torch.randn(b, h, 16, d)
+    v1 = torch.randn(b, h, 16, d)
+    cache.update(k1, v1)
+
+    assert cache.k is not None
+    initial_k_ptr = cache.k.data_ptr()
+
+    # Second update
+    k2 = torch.randn(b, h, 16, d)
+    v2 = torch.randn(b, h, 16, d)
+    out_k, out_v = cache.update(k2, v2)
+
+    # The pointer should not change since it's pre-allocated
+    assert cache.k.data_ptr() == initial_k_ptr
+    # The output should be a view or slice of the cache
+    assert out_k.shape == (b, h, 32, d)
+    assert torch.equal(out_k[..., 16:, :], k2)
