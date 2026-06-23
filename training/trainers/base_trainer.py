@@ -255,11 +255,16 @@ class BaseFlowTrainer:
                     self.profiler.step()
 
             self._micro_step += 1
+            if not hasattr(self, "_steps_since_log"):
+                self._steps_since_log = 0
+            self._steps_since_log += 1
+
             current_time = time.perf_counter()
             if current_time - self._last_log_time >= self.log_every_n_seconds:
-                step_time = current_time - step_start_time
+                step_time = (current_time - step_start_time) / max(1, self._steps_since_log)
                 self._last_log_time = current_time
                 step_start_time = current_time
+                self._steps_since_log = 0
 
                 if self._ema_step_time is None:
                     self._ema_step_time = step_time
