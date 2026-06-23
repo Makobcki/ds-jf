@@ -70,6 +70,8 @@ class DSJFPipeline(nn.Module):
         latent_channels: int = 16,
         latent_size: int = 128,
         compile_backbone: bool = False,
+        compile_mode: str = "default",
+        compile_dynamic: bool = False,
         kv_cache_precision: str = "BF16",
     ) -> None:
         """Initializes the DSJFPipeline.
@@ -83,6 +85,8 @@ class DSJFPipeline(nn.Module):
             latent_channels: Number of latent channels (spatial_dim).
             latent_size: Spatial size of latent grid (H_latent = W_latent).
             compile_backbone: Whether to compile the backbone with torch.compile.
+            compile_mode: Torch compile mode to use (e.g. 'default', 'max-autotune').
+            compile_dynamic: Whether to compile the backbone with dynamic shapes.
             kv_cache_precision: Precision format for KV caching during inference.
         """
         super().__init__()
@@ -100,7 +104,22 @@ class DSJFPipeline(nn.Module):
             # Enforce SRAM Residency via Operator Fusion
             # Using mode="default" instead of "max-autotune" to prevent massive VRAM spikes
             # from parallel Triton benchmarking subprocesses on consumer GPUs.
-            self.backbone = torch.compile(self.backbone, mode="reduce-overhead")
+            for i in range(len(self.backbone.backbone.blocks)):
+                self.backbone.backbone.blocks[i] = typing.cast(
+                    nn.Module,
+                    torch.compile(
+                        self.backbone.backbone.blocks[i], mode=compile_mode, dynamic=compile_dynamic
+                    ),
+                )
+            if hasattr(self.backbone.backbone, "global_attn"):
+                self.backbone.backbone.global_attn = typing.cast(
+                    Any,
+                    torch.compile(
+                        self.backbone.backbone.global_attn,
+                        mode=compile_mode,
+                        dynamic=compile_dynamic,
+                    ),
+                )
 
     @classmethod
     def from_config(
@@ -108,6 +127,8 @@ class DSJFPipeline(nn.Module):
         model_config_path: str | None,
         training_config_path: str | None = None,
         compile_backbone: bool = False,
+        compile_mode: str = "default",
+        compile_dynamic: bool = False,
         _model_cfg: dict | None = None,
         _train_cfg: dict | None = None,
     ) -> DSJFPipeline:
@@ -117,6 +138,8 @@ class DSJFPipeline(nn.Module):
             model_config_path: Path to model configuration YAML.
             training_config_path: Optional path to training configuration YAML.
             compile_backbone: Whether to apply torch.compile to the backbone for SRAM residency.
+            compile_mode: Torch compile mode to use (e.g. 'default', 'max-autotune').
+            compile_dynamic: Whether to compile the backbone with dynamic shapes.
 
         Returns:
             Initialized DSJFPipeline instance.
@@ -228,6 +251,12 @@ class DSJFPipeline(nn.Module):
 
         latent_size = model_cfg.get("encoder", {}).get("latent_size", 64)
 
+        compile_mode = "default"
+        compile_dynamic = False
+        if train_cfg is not None:
+            compile_mode = train_cfg.get("training", {}).get("compile_mode", "default")
+            compile_dynamic = train_cfg.get("training", {}).get("compile_dynamic", False)
+
         pipeline = cls(
             encoder=encoder,
             backbone=backbone,
@@ -236,6 +265,8 @@ class DSJFPipeline(nn.Module):
             latent_channels=latent_channels,
             latent_size=latent_size,
             compile_backbone=compile_backbone,
+            compile_mode=compile_mode,
+            compile_dynamic=compile_dynamic,
         )
 
         if train_cfg is not None and train_cfg.get("training", {}).get(

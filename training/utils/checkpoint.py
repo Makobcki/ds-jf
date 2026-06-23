@@ -69,10 +69,11 @@ def load_checkpoint(
         new_state_dict = {}
         for k, v in state_dict.items():
             if k not in compiled_keys:
-                k_compiled = k.replace("backbone.", "backbone._orig_mod.", 1)
+                k_compiled = re.sub(r"\.blocks\.([0-9]+)\.", r".blocks.\g<1>._orig_mod.", k)
+                k_compiled = k_compiled.replace(".global_attn.", ".global_attn._orig_mod.")
                 if k_compiled in compiled_keys:
                     k = k_compiled
-                k_uncompiled = k.replace("backbone._orig_mod.", "backbone.", 1)
+                k_uncompiled = k.replace("_orig_mod.", "")
                 if k_uncompiled in compiled_keys:
                     k = k_uncompiled
             new_state_dict[k] = v

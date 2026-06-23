@@ -84,9 +84,11 @@ class QuantizedLinear(nn.Module):
         self.use_fp8 = precision in ("NVFP8", "FP8")
 
         if self.use_fp8:
-            # Store a float32 master weight for training (optimizer updates this)
+            # Store a bfloat16 master weight for training (optimizer updates this)
             # Quantize to FP8 dynamically on each forward pass
-            self.weight = nn.Parameter(torch.empty(out_features, in_features))
+            self.weight = nn.Parameter(torch.empty(out_features, in_features, dtype=torch.bfloat16))
+            self._cached_fp8_weight = None
+            self._cached_weight_scale = None
 
             # Per-tensor weight scale — non-learnable, updated dynamically
             # Using register_buffer so it moves with .to(device) and is saved in checkpoints
@@ -113,11 +115,15 @@ class QuantizedLinear(nn.Module):
                     requires_grad=False,
                 )
                 # Keep float weight for training/initialization logic compatibility
-                self.weight = nn.Parameter(torch.empty(out_features, in_features))
+                self.weight = nn.Parameter(
+                    torch.empty(out_features, in_features, dtype=torch.bfloat16)
+                )
             else:
                 # BF16 Fallback (No quantization)
                 self.use_nvfp4 = False
-                self.weight = nn.Parameter(torch.empty(out_features, in_features))
+                self.weight = nn.Parameter(
+                    torch.empty(out_features, in_features, dtype=torch.bfloat16)
+                )
                 self.scale = nn.Parameter(torch.ones(out_features, in_features))
 
         if bias:
@@ -174,14 +180,47 @@ class QuantizedLinear(nn.Module):
         # Determine output dtype: BF16 on CUDA, FP32 on CPU
         out_dtype = torch.bfloat16 if x.is_cuda else torch.float32
 
-        # Use dynamic_fp8_linear which handles quantize → GEMM → dequantize
-        out = typing.cast(typing.Callable[..., torch.Tensor], dynamic_fp8_linear)(
-            x,
-            self.weight,
-            bias=self.bias,
-            out_dtype=out_dtype,
-            training=self.training,
-        )
+        if not self.training:
+            # Inference caching
+            is_compiling = getattr(torch.compiler, "is_compiling", lambda: False)()
+
+            if getattr(self, "_cached_fp8_weight", None) is None or is_compiling:
+                from kernels.fp8_quantize import quantize_to_fp8
+
+                w_fp8, scale_w = quantize_to_fp8(self.weight)
+                if not is_compiling:
+                    self._cached_fp8_weight = w_fp8
+                    self._cached_weight_scale = scale_w
+            else:
+                w_fp8 = typing.cast(torch.Tensor, self._cached_fp8_weight)
+                scale_w = typing.cast(torch.Tensor, self._cached_weight_scale)
+
+            from kernels.fp8_quantize import fp8_gemm, quantize_to_fp8
+
+            x_flat = x.reshape(-1, x.shape[-1])
+            x_fp8, scale_x = quantize_to_fp8(x_flat)
+
+            out = fp8_gemm(
+                x_fp8,
+                w_fp8,
+                scale_x,
+                scale_w,
+                out_dtype=out_dtype,
+            )
+            if self.bias is not None:
+                out = out + self.bias.to(out_dtype)
+            out = out.reshape(*x.shape[:-1], self.weight.shape[0])
+        else:
+            self._cached_fp8_weight = None
+            self._cached_weight_scale = None
+            # Use dynamic_fp8_linear which handles quantize → GEMM → dequantize
+            out = typing.cast(typing.Callable[..., torch.Tensor], dynamic_fp8_linear)(
+                x,
+                self.weight,
+                bias=self.bias,
+                out_dtype=out_dtype,
+                training=self.training,
+            )
         if self.activation == "silu":
             out = F.silu(out)
         elif self.activation == "relu":
@@ -214,12 +253,16 @@ class QuantizedLinear(nn.Module):
                 # Straight-Through Estimator (STE)
                 w_ste = w + (w_dequant - w).detach()
 
-                out = F.linear(x_act, w_ste, self.bias)
+                out = F.linear(
+                    x_act.to(w_ste.dtype),
+                    w_ste,
+                    self.bias.to(w_ste.dtype) if self.bias is not None else None,
+                )
                 if self.activation == "silu":
                     out = F.silu(out)
                 elif self.activation == "relu":
                     out = F.relu(out)
-                return out
+                return out.to(x.dtype)
             else:
                 # Inference uses the fast Triton kernel
                 out = fused_dequant_gemm(
@@ -231,15 +274,19 @@ class QuantizedLinear(nn.Module):
                 )
                 if self.bias is not None:
                     out = out + self.bias
-                return out
+                return out.to(x.dtype)
         else:
             # BF16 no-quantization fallback
-            out = F.linear(x_act, self.weight, self.bias)
+            out = F.linear(
+                x_act.to(self.weight.dtype),
+                self.weight,
+                self.bias.to(self.weight.dtype) if self.bias is not None else None,
+            )
             if self.activation == "silu":
                 out = F.silu(out)
             elif self.activation == "relu":
                 out = F.relu(out)
-            return out
+            return out.to(x.dtype)
 
     def extra_repr(self) -> str:
         """Returns string representation with quantization info."""

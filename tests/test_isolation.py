@@ -78,14 +78,16 @@ def test_apply_quantization_whitelisting():
     assert isinstance(x_proj_1, QuantizedLinear)
 
     # Verify weights were copied correctly
-    assert torch.allclose(model.embedding_proj.weight, old_emb_weight)
-    assert torch.allclose(q_proj_0.weight, old_q_weight_0)
-    assert torch.allclose(q_proj_2.weight, old_q_weight_2)
+    assert torch.allclose(
+        model.embedding_proj.weight, old_emb_weight.to(model.embedding_proj.weight.dtype)
+    )
+    assert torch.allclose(q_proj_0.weight, old_q_weight_0.to(q_proj_0.weight.dtype))
+    assert torch.allclose(q_proj_2.weight, old_q_weight_2.to(q_proj_2.weight.dtype))
 
     if q_proj_1.use_fp8:
-        assert torch.allclose(q_proj_1.weight, old_q_weight_1)
+        assert torch.allclose(q_proj_1.weight, old_q_weight_1.to(q_proj_1.weight.dtype))
     else:
-        assert torch.allclose(q_proj_1.weight, old_q_weight_1)
+        assert torch.allclose(q_proj_1.weight, old_q_weight_1.to(q_proj_1.weight.dtype))
 
 
 def test_apply_quantization_bf16_skip():

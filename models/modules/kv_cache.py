@@ -92,12 +92,14 @@ class KVCache:
         v_new_comp, v_new_scale = self._compress(v_new)
 
         # Insert chunks
+        assert self.k is not None and self.v is not None
         self.k[..., start:end, :] = k_new_comp
         self.v[..., start:end, :] = v_new_comp
 
         if self.use_fp8:
             # We assume scale is a scalar from _compress, so we broadcast it to the chunk
             assert self.k_scale is not None and self.v_scale is not None
+            assert k_new_scale is not None and v_new_scale is not None
             self.k_scale[..., start:end, :] = k_new_scale
             self.v_scale[..., start:end, :] = v_new_scale
 
@@ -107,8 +109,13 @@ class KVCache:
         k_full_comp = self.k[..., :end, :]
         v_full_comp = self.v[..., :end, :]
 
-        k_full_scale = self.k_scale[..., :end, :] if self.use_fp8 else None
-        v_full_scale = self.v_scale[..., :end, :] if self.use_fp8 else None
+        if self.use_fp8:
+            assert self.k_scale is not None and self.v_scale is not None
+            k_full_scale = self.k_scale[..., :end, :]
+            v_full_scale = self.v_scale[..., :end, :]
+        else:
+            k_full_scale = None
+            v_full_scale = None
 
         k_full = self._decompress(k_full_comp, k_full_scale, dtype)
         v_full = self._decompress(v_full_comp, v_full_scale, dtype)
