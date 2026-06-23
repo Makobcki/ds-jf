@@ -6,6 +6,8 @@ import signal
 import sys
 from typing import Any
 
+import torch
+
 from training.config_validation import (
     ValidationError,
     validate_model_config,
@@ -13,6 +15,12 @@ from training.config_validation import (
 )
 from training.logger import setup_logger
 from training.utils.io import load_yaml_config
+
+torch.backends.cudnn.enabled = False
+torch.backends.cudnn.benchmark = False
+
+if "PYTORCH_CUDA_ALLOC_CONF" not in os.environ:
+    os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"  # noqa: E402
 
 logger = setup_logger("cli")
 

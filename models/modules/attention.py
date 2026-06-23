@@ -315,14 +315,8 @@ class SparseGlobalAttention(nn.Module):
         self.v_proj = nn.Linear(dim, self.inner_dim, bias=False)
 
         # Key-Value projection matrices for sequence dimension reduction (Linformer-style)
-        # Assuming maximum spatial sequence length (e.g. 4096 tokens)
-        self.max_seq_len = 4096
-        self.e_proj = nn.Parameter(
-            torch.randn(self.proj_seq_len, self.max_seq_len) / math.sqrt(self.proj_seq_len)
-        )
-        self.f_proj = nn.Parameter(
-            torch.randn(self.proj_seq_len, self.max_seq_len) / math.sqrt(self.proj_seq_len)
-        )
+        # Using lightweight sequence reduction pooling to avoid O(N*K) memory bandwidth.
+        self.pool = nn.AdaptiveAvgPool1d(self.proj_seq_len)
 
         self.out_proj = nn.Linear(self.inner_dim, dim, bias=False)
         self.scale = 1.0 / math.sqrt(self.head_dim)
@@ -354,29 +348,16 @@ class SparseGlobalAttention(nn.Module):
         k_trans = k.view(batch_size, seq_len, h, self.head_dim).permute(0, 2, 3, 1)
         v_trans = v.view(batch_size, seq_len, h, self.head_dim).permute(0, 2, 3, 1)
 
-        # Adapt projection matrix to actual sequence length
-        if seq_len <= self.max_seq_len:
-            e_proj = self.e_proj[:, :seq_len]  # (K, N)
-            f_proj = self.f_proj[:, :seq_len]  # (K, N)
-        else:
-            # Interpolate the sequence dimension to seq_len
-            e_proj = F.interpolate(
-                self.e_proj.unsqueeze(0),
-                size=seq_len,
-                mode="linear",
-                align_corners=False,
-            ).squeeze(0)
-            f_proj = F.interpolate(
-                self.f_proj.unsqueeze(0),
-                size=seq_len,
-                mode="linear",
-                align_corners=False,
-            ).squeeze(0)
+        # Apply AdaptiveAvgPool1d which expects 3D inputs: (batch_size * h, d, N)
+        k_trans = k_trans.reshape(batch_size * h, self.head_dim, seq_len)
+        v_trans = v_trans.reshape(batch_size * h, self.head_dim, seq_len)
 
-        # Project sequence dimension of K and V
-        # (B, h, d, N) @ (N, K) -> (B, h, d, K) -> permute to (B, h, K, d)
-        k_proj = torch.matmul(k_trans, e_proj.t()).permute(0, 1, 3, 2)
-        v_proj = torch.matmul(v_trans, f_proj.t()).permute(0, 1, 3, 2)
+        k_proj = self.pool(k_trans)
+        v_proj = self.pool(v_trans)
+
+        # Reshape back to (B, h, K, d)
+        k_proj = k_proj.view(batch_size, h, self.head_dim, self.proj_seq_len).permute(0, 1, 3, 2)
+        v_proj = v_proj.view(batch_size, h, self.head_dim, self.proj_seq_len).permute(0, 1, 3, 2)
 
         # Compute attention scores: Q @ K_proj^T
         # (B, h, N, d) @ (B, h, d, K) -> (B, h, N, K)
