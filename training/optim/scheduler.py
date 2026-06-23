@@ -22,9 +22,11 @@ def get_lr_scheduler(
 
     def lr_lambda(current_step: int) -> float:
         if current_step < num_warmup_steps:
-            return float(current_step) / float(max(1, num_warmup_steps))
-        progress = float(current_step - num_warmup_steps) / float(
-            max(1, num_training_steps - num_warmup_steps)
+            return float(current_step + 1) / float(max(1, num_warmup_steps))
+        progress = min(
+            1.0,
+            float(current_step - num_warmup_steps)
+            / float(max(1, num_training_steps - num_warmup_steps)),
         )
         import math
 

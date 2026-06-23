@@ -177,9 +177,11 @@ def main() -> None:
         else:
             optimizer = torch.optim.AdamW(pipeline.parameters(), lr=lr, foreach=True)
 
+        import math
+
         from training.optim.scheduler import get_lr_scheduler
 
-        steps_per_epoch = max(1, len(dataloader)) // max(1, grad_accum)
+        steps_per_epoch = math.ceil(len(dataloader) / max(1, grad_accum))
         num_training_steps = num_epochs * steps_per_epoch
         warmup_pct = float(train_cfg["training"].get("warmup_percentage", 0.1))
         num_warmup_steps = max(1, int(num_training_steps * warmup_pct))
@@ -195,7 +197,7 @@ def main() -> None:
         best_loss = float("inf")
         if args.resume and os.path.exists(args.resume):
             logger.info("Resuming from checkpoint: %s", args.resume)
-            steps_per_epoch = max(1, len(dataloader)) // max(1, grad_accum)
+            steps_per_epoch = math.ceil(len(dataloader) / max(1, grad_accum))
             ckpt_info = load_checkpoint(
                 args.resume, pipeline, optimizer, scheduler, steps_per_epoch=steps_per_epoch
             )
@@ -382,9 +384,11 @@ def main() -> None:
             optimizer = torch.optim.AdamW(model.parameters(), lr=lr, foreach=True)
             optimizer_d = torch.optim.AdamW(discriminator.parameters(), lr=lr, foreach=True)
 
+        import math
+
         from training.optim.scheduler import get_lr_scheduler
 
-        steps_per_epoch = max(1, len(dataloader)) // max(1, grad_accum)
+        steps_per_epoch = math.ceil(len(dataloader) / max(1, grad_accum))
         num_training_steps = num_epochs * steps_per_epoch
         warmup_pct = float(train_cfg["training"].get("warmup_percentage", 0.1))
         num_warmup_steps = max(1, int(num_training_steps * warmup_pct))
