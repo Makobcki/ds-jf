@@ -167,8 +167,9 @@ class ContinuousBatchingEngine:
             # This uses standard Euler integration step. Heun would require 2 model passes.
             # We assume Euler here for continuous batching simplicity, or model natively handles it.
             # Kwargs (like kv_caches) might need careful batching if used, but for simplicity
-            # we assume stateless or handled properly.
             vt = self.model(z_batch, t_tensor, cond_batch)
+            if isinstance(vt, tuple):
+                vt = vt[0]
 
             # Update latents: z_{t+1} = z_t + dt * v_t
             z_next = z_batch + dts * vt

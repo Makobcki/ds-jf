@@ -138,7 +138,20 @@ class BaseFlowTrainer:
                     self.model = self.model.to(f"cuda:{local_rank}")
                 self.model = FSDP(self.model, process_group=dp_group)
                 if optimizer is not None:
+                    old_opt_state = optimizer.state_dict()
                     optimizer = optimizer.__class__(self.model.parameters(), **optimizer.defaults)
+                    if len(old_opt_state.get("state", {})) > 0:
+                        try:
+                            fsdp_opt_state = FSDP.optim_state_dict_to_load(
+                                model=self.model, optim=optimizer, optim_state_dict=old_opt_state
+                            )
+                            optimizer.load_state_dict(fsdp_opt_state)
+                        except Exception as e:
+                            import logging
+
+                            logging.getLogger("BaseFlowTrainer").warning(
+                                f"Failed to load FSDP optimizer state: {e}"
+                            )
                     if lr_scheduler is not None:
                         lr_scheduler.optimizer = optimizer
 
@@ -194,6 +207,8 @@ class BaseFlowTrainer:
             self.dataloader.sampler.set_epoch(epoch)  # type: ignore
 
         self.model.train()
+        # Ensure unique permutation and noise per epoch even across resumes
+        torch.manual_seed(42 + epoch)
         total_loss = 0.0
         num_batches = 0
         accum_loss = 0.0
@@ -267,6 +282,9 @@ class BaseFlowTrainer:
                 self._steps_since_log = 0
 
                 if self._ema_step_time is None:
+                    self._ema_step_time = step_time
+                elif self._micro_step < 100 and step_time < self._ema_step_time * 0.1:
+                    # Wash out compilation time or startup overhead
                     self._ema_step_time = step_time
                 else:
                     self._ema_step_time = 0.9 * self._ema_step_time + 0.1 * step_time

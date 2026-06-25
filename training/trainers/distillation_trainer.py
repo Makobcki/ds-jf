@@ -167,17 +167,39 @@ class DistillationTrainer:
             if self.student.__class__.__name__ != "FullyShardedDataParallel":
                 self.student = FSDP(self.student, process_group=dp_group)
                 if optimizer_g is not None:
+                    old_opt_g_state = optimizer_g.state_dict()
                     optimizer_g = optimizer_g.__class__(
                         self.student.parameters(), **optimizer_g.defaults
                     )
+                    if len(old_opt_g_state.get("state", {})) > 0:
+                        try:
+                            fsdp_opt_state = FSDP.optim_state_dict_to_load(
+                                model=self.student,
+                                optim=optimizer_g,
+                                optim_state_dict=old_opt_g_state,
+                            )
+                            optimizer_g.load_state_dict(fsdp_opt_state)
+                        except Exception:
+                            pass
                     if lr_scheduler is not None:
                         lr_scheduler.optimizer = optimizer_g
             if self.discriminator.__class__.__name__ != "FullyShardedDataParallel":
                 self.discriminator = FSDP(self.discriminator, process_group=dp_group)
                 if optimizer_d is not None:
+                    old_opt_d_state = optimizer_d.state_dict()
                     optimizer_d = optimizer_d.__class__(
                         self.discriminator.parameters(), **optimizer_d.defaults
                     )
+                    if len(old_opt_d_state.get("state", {})) > 0:
+                        try:
+                            fsdp_opt_state = FSDP.optim_state_dict_to_load(
+                                model=self.discriminator,
+                                optim=optimizer_d,
+                                optim_state_dict=old_opt_d_state,
+                            )
+                            optimizer_d.load_state_dict(fsdp_opt_state)
+                        except Exception:
+                            pass
             # Reassign optimizers
             self.optimizer_g = optimizer_g
             self.optimizer_d = optimizer_d
@@ -304,6 +326,8 @@ class DistillationTrainer:
             self.dataloader.sampler.set_epoch(epoch)  # type: ignore
 
         self.student.train()
+        # Ensure unique permutation and noise per epoch even across resumes
+        torch.manual_seed(42 + epoch)
         self.discriminator.train()
 
         total_g_loss = 0.0
@@ -407,7 +431,11 @@ class DistillationTrainer:
                 step_start_time = current_time
                 self._steps_since_log = 0
 
-                if self._ema_step_time is None:
+                if (
+                    self._ema_step_time is None
+                    or self._micro_step < 100
+                    and step_time < self._ema_step_time * 0.1
+                ):
                     self._ema_step_time = step_time
                 else:
                     self._ema_step_time = 0.9 * self._ema_step_time + 0.1 * step_time

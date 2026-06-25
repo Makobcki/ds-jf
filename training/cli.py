@@ -132,6 +132,7 @@ def main() -> None:
         batch_size=train_cfg["training"]["batch_size"],
         num_workers=num_workers,
         pin_memory=pin_memory,
+        shuffle=(args.mode != "overfit"),
     )
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
