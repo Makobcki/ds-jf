@@ -218,7 +218,7 @@ class HeunODESolver:
             Final state after integration.
         """
         x0_orig_dtype = x0.dtype
-        if reverse:
+        if reverse and x0.is_cuda:
             x0 = x0.to(torch.bfloat16)
             ctx = torch.autocast(device_type="cuda", dtype=torch.bfloat16)
         else:

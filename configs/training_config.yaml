@@ -1,11 +1,11 @@
 training:
-  learning_rate: 2.0e-4
+  learning_rate: 6.0e-4
   optimizer: "adamw"  # adamw or adamw8bit
   warmup_percentage: 0.1
-  batch_size: 4
+  batch_size: 8
   num_workers: 4
   pin_memory: false
-  num_epochs: 8
+  num_epochs: 64
   precision: "bf16"
   grad_clip: 1.0
   gradient_accumulation_steps: 128

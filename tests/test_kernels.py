@@ -133,7 +133,7 @@ def test_fused_dequant_gemm_nvfp4_packed() -> None:
     activations.grad = None
 
     # Custom path: passes packed uint8 weights through FusedDequantGemmFunction
-    out_custom = fused_dequant_gemm(packed_w, activations, scales, group_size=group_size)
+    out_custom = fused_dequant_gemm(packed_w.clone(), activations, scales, group_size=group_size)
 
     assert out_custom.shape == (m, n), f"Expected shape {(m, n)}, got {out_custom.shape}"
     assert not torch.isnan(out_custom).any(), "NaN detected in NVFP4 forward output"

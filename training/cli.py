@@ -231,6 +231,7 @@ def main() -> None:
 
         if args.resume:
             trainer.global_step = ckpt_info.get("global_step", 0)
+            trainer._micro_step = trainer.global_step * trainer.gradient_accumulation_steps
 
         is_overfit = args.mode == "overfit"
         overfit_batch = None

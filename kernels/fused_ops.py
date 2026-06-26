@@ -409,6 +409,7 @@ def fused_dequant_gemm_op(
     group_size: int = 128,
     activation: str = "none",
 ) -> torch.Tensor:
+    print(f"DEBUG: group_size in op = {group_size}")
     orig_shape = activations.shape
     if activations.ndim != 2:
         activations_flat = activations.reshape(-1, orig_shape[-1])

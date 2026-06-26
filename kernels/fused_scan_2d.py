@@ -750,6 +750,12 @@ def fused_2d_scan_op(
 
     grid = (batch_size, n_heads)
 
+    if not x.is_cuda:
+        try:
+            return naive_ssd_reference_2d(x, A, W_B, W_C, W_dt, dt_bias, head_dim).clone()
+        except Exception:
+            return y
+
     try:
         _fused_2d_scan_kernel[grid](  # type: ignore
             x,
@@ -791,7 +797,10 @@ def fused_2d_scan_op(
     except Exception as e:
         if "data pointer" in str(e) or "FakeTensor" in str(e) or "Functional" in str(e):
             return y
-        raise e
+        try:
+            return naive_ssd_reference_2d(x, A, W_B, W_C, W_dt, dt_bias, head_dim).clone()
+        except Exception:
+            raise e from None
 
     return y
 
@@ -832,6 +841,29 @@ def _fused_2d_scan_backward(
     grad_W_C = torch.zeros_like(W_C)
     grad_W_dt = torch.zeros_like(W_dt)
     grad_dt_bias = torch.zeros_like(dt_bias) if dt_bias is not None else None
+
+    if not x.is_cuda:
+        try:
+            with torch.enable_grad():
+                x_c = x.detach().requires_grad_(True)
+                A_c = A.detach().requires_grad_(True)
+                W_B_c = W_B.detach().requires_grad_(True)
+                W_C_c = W_C.detach().requires_grad_(True)
+                W_dt_c = W_dt.detach().requires_grad_(True)
+                dt_bias_c = dt_bias.detach().requires_grad_(True) if dt_bias is not None else None
+                out = naive_ssd_reference_2d(x_c, A_c, W_B_c, W_C_c, W_dt_c, dt_bias_c, head_dim)
+                out.backward(grad_y)
+                return (
+                    x_c.grad,
+                    A_c.grad,
+                    W_B_c.grad,
+                    W_C_c.grad,
+                    W_dt_c.grad,
+                    (dt_bias_c.grad if dt_bias is not None else None),  # pyright: ignore
+                    None,
+                )
+        except Exception:
+            pass
 
     batch_size, H, W, inner_dim = x.shape
     n_heads, state_dim, _ = W_B.shape

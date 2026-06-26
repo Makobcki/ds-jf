@@ -56,7 +56,7 @@ class QuantizedLinear(nn.Module):
         bias: bool = True,
         precision: str = "NVFP8",
         activation_precision: str = "MXFP8",
-        group_size: int = 32,
+        group_size: int = 16,
         activation: str = "none",
     ) -> None:
         """Initializes the QuantizedLinear layer.

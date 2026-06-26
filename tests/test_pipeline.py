@@ -160,7 +160,7 @@ def test_generate_reproducibility() -> None:
     pipeline = _make_small_pipeline()
     pipeline.eval()
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = next(pipeline.parameters()).device
     gen1 = torch.Generator(device=device).manual_seed(42)
     gen2 = torch.Generator(device=device).manual_seed(42)
 

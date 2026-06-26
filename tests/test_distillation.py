@@ -97,6 +97,10 @@ def test_distillation_trainer_epoch() -> None:
     adv_loss_fn = PatchDiscriminatorLoss()
     reward_loss_fn = RewardLoss()
 
+    import os
+
+    device = "cuda" if torch.cuda.is_available() and not os.environ.get("TEST_ON_CPU") else "cpu"
+
     trainer = DistillationTrainer(
         student_model=student,
         teacher_model=teacher,
@@ -107,7 +111,7 @@ def test_distillation_trainer_epoch() -> None:
         perceptual_loss_fn=perceptual_loss_fn,
         adversarial_loss_fn=adv_loss_fn,
         reward_loss_fn=reward_loss_fn,
-        device="cuda" if torch.cuda.is_available() else "cpu",
+        device=device,
     )
 
     losses = trainer.train_epoch()

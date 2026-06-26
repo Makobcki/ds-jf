@@ -1,22 +1,37 @@
 training:
   batch_size: 1
+  compile_dynamic: false
+  compile_mode: default
   distillation:
     adversarial_weight: 0.1
     mse_weight: 1.0
     num_steps: 4
     perceptual_weight: 0.5
     teacher_model_path: checkpoints/teacher_flow_matching
+    teacher_steps: 500
+  ema:
+    decay: 0.9999
+    warmup_steps: 100
   flow_matching:
     path_type: linear
     sigma_min: 0.0001
   grad_clip: 1.0
-  learning_rate: 0.0001
-  optimizer: "adamw"
-  warmup_percentage: 0.1
-  num_epochs: 2
+  gradient_accumulation_steps: 1
+  gradient_checkpointing: false
+  learning_rate: 0.0002
+  logging:
+    log_interval: 1
+    profiler:
+      enabled: false
+  num_epochs: 3
+  num_workers: 0
+  optimizer: adamw
+  pin_memory: false
   precision: bf16
   reward_tuning:
     dpo_beta: 0.1
-    enabled: false
+    enabled: true
     reward_model: ImageReward
     reward_weight: 0.05
+    theta_margin: 2.0
+  warmup_percentage: 0.1

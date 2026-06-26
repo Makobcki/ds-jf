@@ -60,7 +60,10 @@ def test_heun_solver_bfloat16_inversion() -> None:
     """Verifies that HeunODESolver strictly uses bfloat16 precision during ODE inversion phase."""
     batch_size = 2
     c, h, w = 4, 8, 8
-    x0 = torch.randn(batch_size, c, h, w, dtype=torch.float32)
+    import os
+
+    device = "cuda" if torch.cuda.is_available() and not os.environ.get("TEST_ON_CPU") else "cpu"
+    x0 = torch.randn(batch_size, c, h, w, dtype=torch.float32, device=device)
 
     class MockModel(nn.Module):
         def __init__(self):
@@ -71,7 +74,7 @@ def test_heun_solver_bfloat16_inversion() -> None:
             self.dtypes_seen.add(xt.dtype)
             return xt
 
-    model = MockModel()
+    model = MockModel().to(device)
     solver = HeunODESolver(steps=2)
 
     # Forward phase (generation) -> should keep float32
@@ -84,6 +87,9 @@ def test_heun_solver_bfloat16_inversion() -> None:
 
     # Reverse phase (inversion) -> should use bfloat16 but return original dtype
     out_inv = solver.solve(model, x0, reverse=True)
-    assert torch.bfloat16 in model.dtypes_seen
-    assert torch.float32 not in model.dtypes_seen
+    if x0.is_cuda:
+        assert torch.bfloat16 in model.dtypes_seen
+        assert torch.float32 not in model.dtypes_seen
+    else:
+        assert torch.float32 in model.dtypes_seen
     assert out_inv.dtype == torch.float32, "Solver should restore original dtype after inversion"
