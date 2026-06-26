@@ -100,12 +100,14 @@ class UnifiedDualHeadEncoder(nn.Module):
             # Retrieve quantized vectors
             q_vectors = self.rvq_layers[i](indices)
             quantized_flat += q_vectors
-            residual -= q_vectors
 
             # Commit loss: ||z_e - sg(z_q)||^2
-            commit_loss += nn.functional.mse_loss(flat_x, q_vectors.detach())
+            commit_loss += nn.functional.mse_loss(residual, q_vectors.detach())
             # Codebook loss: ||sg(z_e) - z_q||^2
-            commit_loss += nn.functional.mse_loss(flat_x.detach(), q_vectors)
+            commit_loss += nn.functional.mse_loss(residual.detach(), q_vectors)
+
+            # Update residual for the next quantizer step
+            residual = residual - q_vectors
 
         # Straight-through estimator to propagate gradients to the unquantized encoder output
         quantized_flat_ste = flat_x + (quantized_flat - flat_x).detach()
