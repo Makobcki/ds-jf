@@ -56,7 +56,7 @@ class QuantizedLinear(nn.Module):
         bias: bool = True,
         precision: str = "NVFP8",
         activation_precision: str = "MXFP8",
-        group_size: int = 16,
+        group_size: int = 32,
         activation: str = "none",
     ) -> None:
         """Initializes the QuantizedLinear layer.
@@ -246,8 +246,22 @@ class QuantizedLinear(nn.Module):
             if self.training:
                 w = self.weight
                 w_view = w.view(w.shape[0], -1, self.group_size)
-                scales = w_view.abs().amax(dim=-1, keepdim=True).clamp(min=1e-12) / 7.0
-                w_quant = torch.round(w_view / scales).clamp(-7, 7)
+                scales = w_view.abs().amax(dim=-1, keepdim=True).clamp(min=1e-12) / 6.0
+                w_scaled = w_view / scales
+
+                # STE approximation for E2M1
+                e2m1_mags = torch.tensor(
+                    [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0],
+                    dtype=w_view.dtype,
+                    device=w_view.device,
+                )
+                mags = w_scaled.abs()
+                diffs = torch.abs(mags.unsqueeze(-1) - e2m1_mags)
+                mag_indices = diffs.argmin(dim=-1)
+
+                w_quant_mag = e2m1_mags[mag_indices]
+                w_quant = w_quant_mag * torch.sign(w_scaled)
+
                 w_dequant = (w_quant * scales).view_as(w)
 
                 # Straight-Through Estimator (STE)

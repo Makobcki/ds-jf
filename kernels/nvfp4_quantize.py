@@ -11,11 +11,10 @@ from __future__ import annotations
 import torch
 
 
-def pack_to_nvfp4(weight: torch.Tensor, group_size: int = 128) -> tuple[torch.Tensor, torch.Tensor]:
-    """Packs a float weight tensor into a 4-bit NVFP4 representation.
+def pack_to_nvfp4(weight: torch.Tensor, group_size: int = 32) -> tuple[torch.Tensor, torch.Tensor]:
+    """Packs a float weight tensor into a 4-bit NVFP4 representation using E2M1 format.
 
-    Simulates NVFP4 by quantizing floats to signed 4-bit integers [-7, 7],
-    shifting them to unsigned [1, 15], and packing two elements per `uint8` byte.
+    Simulates MX-FP4 by quantizing floats to E2M1 values {±0, ±0.5, ±1, ±1.5, ±2, ±3, ±4, ±6}.
     Scales are computed per block of `group_size` elements along the last dimension.
 
     Args:
@@ -41,15 +40,20 @@ def pack_to_nvfp4(weight: torch.Tensor, group_size: int = 128) -> tuple[torch.Te
     num_groups = K // group_size
     w_grouped = weight.view(*orig_shape[:-1], num_groups, group_size)
 
-    # Compute scales: absmax per group / 7.0
+    # Compute scales: absmax per group / 6.0
     absmax = w_grouped.abs().amax(dim=-1, keepdim=True).clamp(min=1e-12)
-    scales = absmax / 7.0
+    scales = absmax / 6.0
 
-    # Quantize to [-7, 7]
-    q_w = torch.clamp(torch.round(w_grouped / scales), -7, 7).to(torch.int8)
+    w_scaled = w_grouped / scales
 
-    # Shift to unsigned [1, 15] for easy packing
-    q_w_u = (q_w + 8).to(torch.uint8)
+    # Quantize to E2M1
+    e2m1_mags = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0], device=weight.device)
+    mags = w_scaled.abs()
+    diffs = torch.abs(mags.unsqueeze(-1) - e2m1_mags)
+    mag_indices = diffs.argmin(dim=-1).to(torch.uint8)  # 0 to 7
+
+    is_neg = (w_scaled < 0).to(torch.uint8)
+    q_w_u = (is_neg << 3) | mag_indices
 
     # Flatten back to (..., K)
     q_w_u_flat = q_w_u.view(*orig_shape)
@@ -67,7 +71,7 @@ def pack_to_nvfp4(weight: torch.Tensor, group_size: int = 128) -> tuple[torch.Te
 def unpack_from_nvfp4(
     packed_weight: torch.Tensor,
     scales: torch.Tensor,
-    group_size: int = 128,
+    group_size: int = 32,
     out_dtype: torch.dtype = torch.bfloat16,
 ) -> torch.Tensor:
     """Unpacks a 4-bit NVFP4 representation back into floating point.
@@ -87,21 +91,26 @@ def unpack_from_nvfp4(
     orig_shape_packed = packed_weight.shape
 
     # Extract lower and upper 4 bits
-    val_0 = (packed_weight & 0x0F).to(torch.int8) - 8
-    val_1 = ((packed_weight >> 4) & 0x0F).to(torch.int8) - 8
+    val_0 = (packed_weight & 0x0F).to(torch.uint8)
+    val_1 = ((packed_weight >> 4) & 0x0F).to(torch.uint8)
 
     # Interleave them back to (..., K)
-    unpacked_int = torch.empty(
+    unpacked_uint = torch.empty(
         *orig_shape_packed[:-1],
         orig_shape_packed[-1] * 2,
-        dtype=torch.int8,
+        dtype=torch.uint8,
         device=packed_weight.device,
     )
-    unpacked_int[..., 0::2] = val_0
-    unpacked_int[..., 1::2] = val_1
+    unpacked_uint[..., 0::2] = val_0
+    unpacked_uint[..., 1::2] = val_1
 
-    # Apply scales
-    unpacked_float = unpacked_int.to(out_dtype)
+    # Map indices to float values
+    e2m1_values = torch.tensor(
+        [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0],
+        dtype=out_dtype,
+        device=packed_weight.device,
+    )
+    unpacked_float = e2m1_values[unpacked_uint.long()]
 
     # Reshape to apply block-wise scaling
     K = unpacked_float.shape[-1]
