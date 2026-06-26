@@ -136,7 +136,7 @@ class CrossAttention(nn.Module):
             is_causal=False,
         )
 
-        out = out.transpose(1, 2).contiguous().view(batch_size, seq_len, self.inner_dim)
+        out = out.transpose(1, 2).reshape(batch_size, seq_len, self.inner_dim)
         return self.out_proj(out)
 
 
@@ -309,7 +309,7 @@ class FlashDenseAttention(nn.Module):
             )  # (B, h, N, d)
 
         # Reshape back: (B, h, N, d) -> (B, N, h*d) -> project to (B, N, C)
-        out = out.transpose(1, 2).contiguous().view(batch_size, seq_len, self.inner_dim)
+        out = out.transpose(1, 2).reshape(batch_size, seq_len, self.inner_dim)
         return self.out_proj(out)
 
 
@@ -405,7 +405,7 @@ class SparseGlobalAttention(nn.Module):
         out = torch.matmul(attn, v_proj)
 
         # Reshape and project out
-        out = out.permute(0, 2, 1, 3).contiguous().view(batch_size, seq_len, self.inner_dim)
+        out = out.permute(0, 2, 1, 3).reshape(batch_size, seq_len, self.inner_dim)
         return self.out_proj(out)
 
 
@@ -480,7 +480,7 @@ class RingAttention(nn.Module):
                 dropout_p=self.dropout if self.training else 0.0,
                 is_causal=False,
             )
-            out = out.transpose(1, 2).contiguous().view(batch_size, seq_len, self.inner_dim)
+            out = out.transpose(1, 2).reshape(batch_size, seq_len, self.inner_dim)
             return self.out_proj(out)
 
         world_size = dist.get_world_size(group)
@@ -546,5 +546,5 @@ class RingAttention(nn.Module):
                 curr_v, buffer_v = next_v, curr_v
 
         out = local_out / (local_sum + 1e-6)
-        out = out.transpose(1, 2).contiguous().view(batch_size, seq_len, self.inner_dim)
+        out = out.transpose(1, 2).reshape(batch_size, seq_len, self.inner_dim)
         return self.out_proj(out)

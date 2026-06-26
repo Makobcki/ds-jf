@@ -729,14 +729,6 @@ def fused_2d_scan_op(
     dt_bias: torch.Tensor | None,
     head_dim: int,
 ) -> torch.Tensor:
-    x = x.contiguous()
-    A = A.contiguous()
-    W_B = W_B.contiguous()
-    W_C = W_C.contiguous()
-    W_dt = W_dt.contiguous()
-    if dt_bias is not None:
-        dt_bias = dt_bias.contiguous()
-
     batch_size, H, W, inner_dim = x.shape
     n_heads, state_dim, _ = W_B.shape
 
@@ -833,7 +825,6 @@ def _fused_2d_scan_backward(
 ]:
     x, A, W_B, W_C, W_dt, dt_bias = ctx.saved_tensors
     head_dim = ctx.head_dim
-    grad_y = grad_y.contiguous()
 
     grad_x = torch.zeros_like(x)
     grad_A = torch.zeros_like(A)
