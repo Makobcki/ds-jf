@@ -204,8 +204,20 @@ def fused_dequant_gemm_kernel(
 
         w_val_unpacked = tl.where(is_high_nibble, (w_val_packed >> 4) & 0x0F, w_val_packed & 0x0F)
 
-        # Convert to signed by subtracting 8 (since we shifted by +8 during packing)
-        w_val = w_val_unpacked - 8
+        # Unpack NVFP4 (E2M1) format
+        mag_idx = w_val_unpacked & 0x07
+        is_neg = (w_val_unpacked & 0x08) != 0
+
+        w_val_mag = tl.where(mag_idx == 0, 0.0, 0.0)
+        w_val_mag = tl.where(mag_idx == 1, 0.5, w_val_mag)
+        w_val_mag = tl.where(mag_idx == 2, 1.0, w_val_mag)
+        w_val_mag = tl.where(mag_idx == 3, 1.5, w_val_mag)
+        w_val_mag = tl.where(mag_idx == 4, 2.0, w_val_mag)
+        w_val_mag = tl.where(mag_idx == 5, 3.0, w_val_mag)
+        w_val_mag = tl.where(mag_idx == 6, 4.0, w_val_mag)
+        w_val_mag = tl.where(mag_idx == 7, 6.0, w_val_mag)
+
+        w_val = tl.where(is_neg, -w_val_mag, w_val_mag)
 
         dequant_w_val = w_val * s_val
         accumulator += tl.dot(a_val.to(DTYPE), tl.trans(dequant_w_val.to(DTYPE)))
@@ -291,8 +303,20 @@ def fused_dequant_gemm_backward_x_kernel(
             (w_val_packed >> 4) & 0x0F,
             w_val_packed & 0x0F,
         )
-        # Convert to signed by removing the +8 offset applied during packing
-        w_val = w_val_unpacked - 8
+        # Unpack NVFP4 (E2M1) format
+        mag_idx = w_val_unpacked & 0x07
+        is_neg = (w_val_unpacked & 0x08) != 0
+
+        w_val_mag = tl.where(mag_idx == 0, 0.0, 0.0)
+        w_val_mag = tl.where(mag_idx == 1, 0.5, w_val_mag)
+        w_val_mag = tl.where(mag_idx == 2, 1.0, w_val_mag)
+        w_val_mag = tl.where(mag_idx == 3, 1.5, w_val_mag)
+        w_val_mag = tl.where(mag_idx == 4, 2.0, w_val_mag)
+        w_val_mag = tl.where(mag_idx == 5, 3.0, w_val_mag)
+        w_val_mag = tl.where(mag_idx == 6, 4.0, w_val_mag)
+        w_val_mag = tl.where(mag_idx == 7, 6.0, w_val_mag)
+
+        w_val = tl.where(is_neg, -w_val_mag, w_val_mag)
 
         dequant_w_val = w_val * s_val
         accumulator += tl.dot(dy_val.to(DTYPE), dequant_w_val.to(DTYPE))
@@ -387,7 +411,20 @@ def fused_dequant_gemm_backward_w_s_kernel(
         (w_val_packed >> 4) & 0x0F,
         w_val_packed & 0x0F,
     )
-    w_val = w_val_unpacked - 8
+    # Unpack NVFP4 (E2M1) format
+    mag_idx = w_val_unpacked & 0x07
+    is_neg = (w_val_unpacked & 0x08) != 0
+
+    w_val_mag = tl.where(mag_idx == 0, 0.0, 0.0)
+    w_val_mag = tl.where(mag_idx == 1, 0.5, w_val_mag)
+    w_val_mag = tl.where(mag_idx == 2, 1.0, w_val_mag)
+    w_val_mag = tl.where(mag_idx == 3, 1.5, w_val_mag)
+    w_val_mag = tl.where(mag_idx == 4, 2.0, w_val_mag)
+    w_val_mag = tl.where(mag_idx == 5, 3.0, w_val_mag)
+    w_val_mag = tl.where(mag_idx == 6, 4.0, w_val_mag)
+    w_val_mag = tl.where(mag_idx == 7, 6.0, w_val_mag)
+
+    w_val = tl.where(is_neg, -w_val_mag, w_val_mag)
 
     # dW = dW_dequant_accum * scale  (gradient w.r.t. unpacked integer weights)
     # dS = dW_dequant_accum * w_val  (gradient w.r.t. group scales)
