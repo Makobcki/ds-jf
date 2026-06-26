@@ -193,6 +193,8 @@ class FlashDenseAttention(nn.Module):
         half_dim = self.head_dim // 2
         inv_freq = 1.0 / (10000.0 ** (torch.arange(0, half_dim, 2, dtype=torch.float32) / half_dim))
         self.register_buffer("inv_freq", inv_freq, persistent=False)
+        self.rope_cache_threshold = 4096
+        self._rope_cache = None
 
     def forward(
         self,
@@ -234,13 +236,28 @@ class FlashDenseAttention(nn.Module):
         if coords is not None and kv_cache is None:
             from kernels.fused_rope_attention import fused_rope_attention
 
-            # Recompute frequencies for dynamic shapes
-            freqs_cos, freqs_sin = compute_2d_rope_freqs(
-                coords,
-                self.head_dim,
-                grid_dim=grid_dim,
-                inv_freq_tensor=typing.cast(torch.Tensor, self.inv_freq),
-            )
+            # Recompute frequencies for dynamic shapes or use cache
+            if seq_len > self.rope_cache_threshold:
+                if self._rope_cache is None or self._rope_cache[0].shape[0] < seq_len:
+                    freqs_cos, freqs_sin = compute_2d_rope_freqs(
+                        coords,
+                        self.head_dim,
+                        grid_dim=grid_dim,
+                        inv_freq_tensor=typing.cast(torch.Tensor, self.inv_freq),
+                    )
+                    self._rope_cache = (freqs_cos, freqs_sin)
+                else:
+                    freqs_cos, freqs_sin = self._rope_cache
+                    freqs_cos = freqs_cos[:seq_len]
+                    freqs_sin = freqs_sin[:seq_len]
+            else:
+                freqs_cos, freqs_sin = compute_2d_rope_freqs(
+                    coords,
+                    self.head_dim,
+                    grid_dim=grid_dim,
+                    inv_freq_tensor=typing.cast(torch.Tensor, self.inv_freq),
+                )
+
             out = fused_rope_attention(
                 q,
                 k,
@@ -254,12 +271,27 @@ class FlashDenseAttention(nn.Module):
         else:
             # Apply 2D-RoPE if coordinates are provided
             if coords is not None:
-                freqs_cos, freqs_sin = compute_2d_rope_freqs(
-                    coords,
-                    self.head_dim,
-                    grid_dim=grid_dim,
-                    inv_freq_tensor=typing.cast(torch.Tensor, self.inv_freq),
-                )
+                if seq_len > self.rope_cache_threshold:
+                    # Update or initialize cache if needed
+                    if self._rope_cache is None or self._rope_cache[0].shape[0] < seq_len:
+                        freqs_cos, freqs_sin = compute_2d_rope_freqs(
+                            coords,
+                            self.head_dim,
+                            grid_dim=grid_dim,
+                            inv_freq_tensor=typing.cast(torch.Tensor, self.inv_freq),
+                        )
+                        self._rope_cache = (freqs_cos, freqs_sin)
+                    else:
+                        freqs_cos, freqs_sin = self._rope_cache
+                        freqs_cos = freqs_cos[:seq_len]
+                        freqs_sin = freqs_sin[:seq_len]
+                else:
+                    freqs_cos, freqs_sin = compute_2d_rope_freqs(
+                        coords,
+                        self.head_dim,
+                        grid_dim=grid_dim,
+                        inv_freq_tensor=typing.cast(torch.Tensor, self.inv_freq),
+                    )
                 q = apply_rotary_emb(q, freqs_cos, freqs_sin)
                 k = apply_rotary_emb(k, freqs_cos, freqs_sin)
 
