@@ -327,8 +327,7 @@ def main() -> None:
         logger.info("Building Jamba-2D model backbones for distillation...")
         from models.backbones.jamba_2d import DualSpaceJambaFlow, Jamba2DBackbone
         from models.flow.flow_matching import HeunODESolver
-        from training.losses.adversarial import PatchDiscriminator, PatchDiscriminatorLoss
-        from training.losses.reward import RewardLoss
+        from training.losses.consistency import ConsistencyDistillationLoss
         from training.trainers.distillation_trainer import DistillationTrainer
 
         m = model_cfg["model"]
@@ -373,18 +372,14 @@ def main() -> None:
 
         num_params = sum(p.numel() for p in model.parameters())
         logger.info("Student Model initialized. Total parameters: %.2f M", num_params / 1e6)
-
-        discriminator = PatchDiscriminator(in_channels=16).to(device=device)
         opt_type = train_cfg["training"].get("optimizer", "adamw").lower()
         lr = float(train_cfg["training"]["learning_rate"])
         if opt_type == "adamw_8bit" or opt_type == "adamw8bit":
             import bitsandbytes as bnb
 
             optimizer = bnb.optim.AdamW8bit(model.parameters(), lr=lr)  # type: ignore
-            optimizer_d = bnb.optim.AdamW8bit(discriminator.parameters(), lr=lr)  # type: ignore
         else:
             optimizer = torch.optim.AdamW(model.parameters(), lr=lr, foreach=True)
-            optimizer_d = torch.optim.AdamW(discriminator.parameters(), lr=lr, foreach=True)
 
         import math
 
@@ -398,13 +393,10 @@ def main() -> None:
 
         num_steps = train_cfg["training"]["distillation"].get("num_steps", 4)
         solver = HeunODESolver(steps=num_steps)
-        rt_enabled = train_cfg["training"].get("reward_tuning", {}).get("enabled", False)
 
         dist_cfg = train_cfg["training"]["distillation"]
-        rt_cfg = train_cfg["training"]["reward_tuning"]
 
         from models.backbones.decoder import LatentDecoder
-        from training.losses.perceptual import VGGPerceptualLoss
 
         decoder = LatentDecoder(spatial_dim=16)
         decoder_path = "checkpoints/decoder.pt"
@@ -421,22 +413,21 @@ def main() -> None:
         trainer = DistillationTrainer(
             student_model=model,
             teacher_model=teacher_model,
-            discriminator=discriminator,
+            discriminator=None,
             dataloader=dataloader,
             optimizer_g=optimizer,
-            optimizer_d=optimizer_d,
-            perceptual_loss_fn=VGGPerceptualLoss(decoder=decoder),
-            adversarial_loss_fn=PatchDiscriminatorLoss(),
-            reward_loss_fn=RewardLoss(theta_margin=float(rt_cfg.get("theta_margin", 2.0)))
-            if rt_enabled
-            else None,
+            optimizer_d=None,
+            perceptual_loss_fn=None,
+            adversarial_loss_fn=None,
+            reward_loss_fn=None,
+            consistency_loss_fn=ConsistencyDistillationLoss(num_blocks=num_steps),
             solver=solver,
             grad_clip=grad_clip,
             device=device,
-            adversarial_weight=float(dist_cfg.get("adversarial_weight", 0.1)),
-            perceptual_weight=float(dist_cfg.get("perceptual_weight", 0.5)),
+            adversarial_weight=0.0,
+            perceptual_weight=0.0,
             mse_weight=float(dist_cfg.get("mse_weight", 1.0)),
-            reward_weight=float(rt_cfg.get("reward_weight", 0.05)),
+            reward_weight=0.0,
             lr_scheduler=scheduler,
             log_interval=train_cfg["training"].get("logging", {}).get("log_interval", 10),
             teacher_steps=dist_cfg.get("teacher_steps", 50),
