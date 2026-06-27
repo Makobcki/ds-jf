@@ -38,6 +38,12 @@ def main() -> None:
         default=None,
         help="Path to precomputed text embedding cache to load instead of parsing prompt",
     )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Random seed for generation. Use 42 to reproduce overfit.",
+    )
 
     args = parser.parse_args()
 
@@ -166,7 +172,13 @@ def main() -> None:
     # Generate initial noise in latent space
     # The VAE maps spatial dimensions from latent to pixel space via a 4x upscale factor
     latent_size = args.resolution // 4
-    z0 = torch.randn(1, 16, latent_size, latent_size, device=device, dtype=dtype)
+    gen = torch.Generator(device=device)
+    if args.seed is not None:
+        gen.manual_seed(args.seed)
+    else:
+        gen.seed()
+
+    z0 = torch.randn(1, 16, latent_size, latent_size, device=device, dtype=dtype, generator=gen)
 
     logger.info("Solving ODE trajectory using %s solver in %d steps...", args.solver, args.steps)
 

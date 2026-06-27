@@ -305,7 +305,13 @@ def main() -> None:
                 b, c, h, w = latents.shape
                 # Do NOT use EMA weights for overfit validation!
                 # With decay=0.9999, EMA is 85-95% random noise after only 500-1500 steps.
-                generated_images = pipeline.generate(cond, num_steps=16, latent_size=h)
+
+                # IMPORTANT: overfit training uses seed=42 for noise to perfectly memorize one trajectory.
+                # We MUST use the same seed to generate the exact same image.
+                gen = torch.Generator(device=device).manual_seed(42)
+                generated_images = pipeline.generate(
+                    cond, num_steps=16, latent_size=h, generator=gen
+                )
                 original_images = pipeline.decode(latents)
 
                 os.makedirs("overfit_output", exist_ok=True)
