@@ -303,8 +303,9 @@ def main() -> None:
 
                 # Use the actual latent size from the batch to match training resolution
                 b, c, h, w = latents.shape
-                with ema.average_parameters():
-                    generated_images = pipeline.generate(cond, num_steps=16, latent_size=h)
+                # Do NOT use EMA weights for overfit validation!
+                # With decay=0.9999, EMA is 85-95% random noise after only 500-1500 steps.
+                generated_images = pipeline.generate(cond, num_steps=16, latent_size=h)
                 original_images = pipeline.decode(latents)
 
                 os.makedirs("overfit_output", exist_ok=True)
