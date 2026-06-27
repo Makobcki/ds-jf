@@ -500,6 +500,27 @@ def _fused_mamba_scan_1d_backward(
         except Exception:
             pass
 
+    # Create custom op for backward to avoid AOT Autograd tracing into triton.jit
+    grad_x, grad_dt, grad_A, grad_B, grad_C = _fused_mamba_scan_1d_bwd_op(x, dt, A, B, C, grad_y)
+
+    if len(orig_x_shape) == 3:
+        grad_x = grad_x.squeeze(1)
+        grad_dt = grad_dt.squeeze(1)
+        grad_B = grad_B.squeeze(1)
+        grad_C = grad_C.squeeze(1)
+
+    return grad_x, grad_dt, grad_A, grad_B, grad_C
+
+
+@torch.library.custom_op("ds_jf::fused_mamba_scan_1d_bwd_op", mutates_args=())
+def _fused_mamba_scan_1d_bwd_op(
+    x: torch.Tensor,
+    dt: torch.Tensor,
+    A: torch.Tensor,
+    B: torch.Tensor,
+    C: torch.Tensor,
+    grad_y: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     B1, B2, L, D = x.shape
     N = A.shape[1]
 
@@ -509,7 +530,7 @@ def _fused_mamba_scan_1d_backward(
     chunk_states = torch.empty((B1 * B2, D, num_chunks, N), device=x.device, dtype=torch.float32)
     h_workspace = torch.empty((B1 * B2, D, CHUNK_SIZE, N), device=x.device, dtype=torch.float32)
 
-    BLOCK_N = triton.next_power_of_2(N)
+    BLOCK_N = max(16, triton.next_power_of_2(N))
     grid = (B1 * B2, D)
 
     _fused_recompute_fwd_kernel[grid](  # type: ignore
@@ -524,7 +545,7 @@ def _fused_mamba_scan_1d_backward(
         N,  # pyright: ignore
         BLOCK_N=BLOCK_N,
         CHUNK_SIZE=CHUNK_SIZE,  # type: ignore
-        num_chunks=num_chunks,
+        num_chunks=num_chunks,  # type: ignore
         B2=B2,  # pyright: ignore
         stride_b1_x=x.stride(0),
         stride_b2_x=x.stride(1),
@@ -566,7 +587,7 @@ def _fused_mamba_scan_1d_backward(
         N,  # pyright: ignore
         BLOCK_N=BLOCK_N,
         CHUNK_SIZE=CHUNK_SIZE,  # type: ignore
-        num_chunks=num_chunks,
+        num_chunks=num_chunks,  # type: ignore
         B2=B2,  # pyright: ignore
         stride_b1_x=x.stride(0),
         stride_b2_x=x.stride(1),
@@ -610,13 +631,25 @@ def _fused_mamba_scan_1d_backward(
     grad_B = grad_B.to(B.dtype)
     grad_C = grad_C.to(C.dtype)
 
-    if len(orig_x_shape) == 3:
-        grad_x = grad_x.squeeze(1)
-        grad_dt = grad_dt.squeeze(1)
-        grad_B = grad_B.squeeze(1)
-        grad_C = grad_C.squeeze(1)
-
     return grad_x, grad_dt, grad_A, grad_B, grad_C
+
+
+@_fused_mamba_scan_1d_bwd_op.register_fake
+def _fused_mamba_scan_1d_bwd_op_fake(
+    x: torch.Tensor,
+    dt: torch.Tensor,
+    A: torch.Tensor,
+    B: torch.Tensor,
+    C: torch.Tensor,
+    grad_y: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    return (
+        torch.empty_like(x),
+        torch.empty_like(dt),
+        torch.empty_like(A),
+        torch.empty_like(B),
+        torch.empty_like(C),
+    )
 
 
 def _setup_context_scan1d(ctx, inputs, output):
