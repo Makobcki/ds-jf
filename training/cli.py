@@ -303,7 +303,8 @@ def main() -> None:
 
                 # Use the actual latent size from the batch to match training resolution
                 b, c, h, w = latents.shape
-                generated_images = pipeline.generate(cond, num_steps=16, latent_size=h)
+                with ema.average_parameters():
+                    generated_images = pipeline.generate(cond, num_steps=16, latent_size=h)
                 original_images = pipeline.decode(latents)
 
                 os.makedirs("overfit_output", exist_ok=True)
