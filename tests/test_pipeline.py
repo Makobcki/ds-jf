@@ -40,7 +40,7 @@ def _make_small_pipeline(latent_channels: int = 16) -> DSJFPipeline:
         latent_channels=latent_channels,
     )
     decoder = LatentDecoder(spatial_dim=latent_channels, base_dim=32)
-    cfm = ContinuousFlowMatching(sigma_min=1e-4)
+    cfm = ContinuousFlowMatching()
 
     return DSJFPipeline(
         encoder=encoder,
@@ -287,7 +287,7 @@ def test_from_config_with_training_config() -> None:
         return  # Skip if configs not available
 
     pipeline = DSJFPipeline.from_config(model_path, train_path)
-    assert pipeline.cfm.sigma_min is not None
+    assert pipeline.cfm is not None
 
 
 # === Compilation (SRAM Residency) Test ===

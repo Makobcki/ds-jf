@@ -16,15 +16,13 @@ logger = logging.getLogger(__name__)
 class ContinuousFlowMatching(nn.Module):
     """Continuous Flow Matching module for training and sampling vector fields."""
 
-    def __init__(self, sigma_min: float = 1e-4, time_sampling: str = "uniform") -> None:
+    def __init__(self, time_sampling: str = "uniform") -> None:
         """Initializes the CFM module.
 
         Args:
-            sigma_min: Small noise factor added to interpolation path.
             time_sampling: 'uniform' or 'logit-normal'.
         """
         super().__init__()
-        self.sigma_min = sigma_min
         self.time_sampling = time_sampling
 
     def compute_loss(
@@ -98,9 +96,7 @@ class ContinuousFlowMatching(nn.Module):
 
         # Compute straight-line interpolation path xt (Rectified Flow)
         # mathematically aligned with target velocity u_t = x1 - x0
-        # Add sigma_min noise for trajectory regularization
-        noise = torch.randn(x0.shape, device=x1.device, dtype=x1.dtype, generator=generator)
-        xt = t_broadcast * x1 + (1 - t_broadcast) * x0 + self.sigma_min * noise
+        xt = t_broadcast * x1 + (1 - t_broadcast) * x0
 
         # Ground truth target velocity: u_t(x1, x0) = x1 - x0
         ut = x1 - x0
