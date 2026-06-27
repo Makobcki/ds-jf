@@ -32,6 +32,12 @@ def main() -> None:
     parser.add_argument(
         "--resolution", type=int, default=256, help="Image resolution (e.g. 256 or 512)"
     )
+    parser.add_argument(
+        "--prompt_cache",
+        type=str,
+        default=None,
+        help="Path to precomputed text embedding cache to load instead of parsing prompt",
+    )
 
     args = parser.parse_args()
 
@@ -83,7 +89,16 @@ def main() -> None:
     model = DualSpaceJambaFlow(backbone=backbone, latent_channels=16)
 
     logger.info("Loading generator model checkpoint from %s...", args.checkpoint)
-    checkpoint_state = torch.load(args.checkpoint, map_location="cpu")
+    checkpoint_state = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+
+    # Handle both raw model state dicts and training checkpoints
+    if "model_state_dict" in checkpoint_state:
+        # Prefer EMA state if available, otherwise use model state
+        if "ema_state" in checkpoint_state:
+            logger.info("Using EMA state from checkpoint.")
+            checkpoint_state = checkpoint_state["ema_state"]
+        else:
+            checkpoint_state = checkpoint_state["model_state_dict"]
 
     # Map old keys to new keys for backwards compatibility
     new_state = {}
@@ -94,7 +109,9 @@ def main() -> None:
             k = k.replace("in_proj_bias", "in_proj.bias")
         new_state[k] = v
 
-    model.load_state_dict(new_state, strict=False)
+    missing_keys, unexpected_keys = model.load_state_dict(new_state, strict=False)
+    if missing_keys:
+        logger.warning(f"Missing keys when loading checkpoint: {missing_keys[:5]}...")
 
     # Determine parameter precision
     first_param = next(model.parameters())
