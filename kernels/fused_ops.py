@@ -550,15 +550,12 @@ def _fused_dequant_gemm_fake(
     return torch.empty(out_shape, dtype=activations.dtype, device=activations.device)
 
 
-@torch.compiler.disable
-def _run_dequant_gemm_backward(
-    grad_output: torch.Tensor,
-    weights: torch.Tensor,
-    activations: torch.Tensor,
-    scales: torch.Tensor,
-    group_size: int,
-    activation: str,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def _fused_dequant_gemm_backward(
+    ctx: typing.Any, grad_output: torch.Tensor
+) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, None, None]:
+    weights, activations, scales = ctx.saved_tensors
+    group_size = ctx.group_size
+    activation = ctx.activation
     orig_shape = activations.shape
 
     if len(orig_shape) != 2:
@@ -570,15 +567,7 @@ def _run_dequant_gemm_backward(
 
     M, K = activations_flat.shape
     N, _ = weights.shape
-
-    HAS_TRITON = True
-    import triton
-    import triton.language as tl
-
-    from kernels.fused_ops import (
-        fused_dequant_gemm_backward_w_s_kernel,
-        fused_dequant_gemm_backward_x_kernel,
-    )
+    device = activations_flat.device
 
     use_triton = (
         HAS_TRITON
@@ -590,13 +579,13 @@ def _run_dequant_gemm_backward(
         and activation == "none"
     )
 
-    grad_weights = torch.empty_like(weights)
-    grad_activations = torch.empty_like(activations_flat)
-    grad_scales = torch.empty_like(scales)
+    grad_weights = None
+    grad_activations = None
+    grad_scales = None
 
     if use_triton:
         try:
-            grad_activations.zero_()
+            grad_activations = torch.zeros_like(activations_flat)
 
             if grad_output_flat.dtype == torch.float16:
                 DTYPE = tl.float16
@@ -605,9 +594,14 @@ def _run_dequant_gemm_backward(
             else:
                 DTYPE = tl.float32
 
-            def grid_x(meta: dict) -> tuple[typing.Any, ...]:
+            def grid_x(meta: dict[str, Any]) -> tuple[typing.Any, ...]:
                 return (
                     triton.cdiv(M, meta["BLOCK_SIZE_M"]) * triton.cdiv(K, meta["BLOCK_SIZE_K"]),
+                )
+
+            def grid_w(meta: dict[str, Any]) -> tuple[typing.Any, ...]:
+                return (
+                    triton.cdiv(N, meta["BLOCK_SIZE_N"]) * triton.cdiv(K, meta["BLOCK_SIZE_K"]),
                 )
 
             fused_dequant_gemm_backward_x_kernel[grid_x](  # type: ignore
@@ -626,26 +620,21 @@ def _run_dequant_gemm_backward(
                 grad_activations.stride(1),
                 scales.stride(0),
                 scales.stride(1),
-                BLOCK_SIZE_M=64,
-                BLOCK_SIZE_N=64,
-                BLOCK_SIZE_K=32,
+                BLOCK_SIZE_M=128,
+                BLOCK_SIZE_N=128,
+                BLOCK_SIZE_K=64,
                 GROUP_SIZE=group_size,
                 DTYPE=DTYPE,
             )
 
-            grad_weights.zero_()
-            grad_scales.zero_()
-
-            def grid_w(meta: dict) -> tuple[typing.Any, ...]:
-                return (
-                    triton.cdiv(N, meta["BLOCK_SIZE_N"]) * triton.cdiv(K, meta["BLOCK_SIZE_K"]),
-                )
+            safe_dw = torch.empty((N, K), device=device, dtype=grad_output_flat.dtype)
+            safe_ds = torch.empty((N, K), device=device, dtype=grad_output_flat.dtype)
 
             fused_dequant_gemm_backward_w_s_kernel[grid_w](  # type: ignore
                 grad_output_flat,
                 activations_flat,
-                grad_weights,
-                grad_scales,
+                safe_dw,
+                safe_ds,
                 weights,
                 scales,
                 M,
@@ -655,65 +644,68 @@ def _run_dequant_gemm_backward(
                 grad_output_flat.stride(1),
                 activations_flat.stride(0),
                 activations_flat.stride(1),
-                weights.stride(0),
-                weights.stride(1),
-                scales.stride(0),
-                scales.stride(1),
-                BLOCK_SIZE_M=32,
-                BLOCK_SIZE_N=32,
-                BLOCK_SIZE_K=32,
+                safe_dw.stride(0),
+                safe_dw.stride(1),
+                safe_ds.stride(0),
+                safe_ds.stride(1),
+                BLOCK_SIZE_M=128,
+                BLOCK_SIZE_N=128,
+                BLOCK_SIZE_K=64,
                 GROUP_SIZE=group_size,
                 DTYPE=DTYPE,
             )
-            if len(orig_shape) != 2:
-                grad_activations = grad_activations.reshape(orig_shape)
-            return grad_weights, grad_activations, grad_scales
+        except Exception as e:
+            logger.warning(
+                f"Triton fused_dequant_gemm backward kernels failed: {e}. Falling back to PyTorch."
+            )
+            use_triton = False
 
-        except Exception:
-            pass
+    if not use_triton or grad_activations is None:
+        if weights.dtype == torch.uint8:
+            from kernels.nvfp4_quantize import unpack_from_nvfp4
 
-    from kernels.nvfp4_quantize import unpack_from_nvfp4
+            dequantized_w = unpack_from_nvfp4(
+                weights, scales, group_size, out_dtype=activations_flat.dtype
+            )
+        else:
+            scales_exp = scales.repeat_interleave(group_size, dim=-1)
+            dequantized_w = weights.to(activations_flat.dtype) * scales_exp.to(
+                activations_flat.dtype
+            )
 
-    if weights.dtype == torch.uint8:
-        from kernels.nvfp4_quantize import unpack_from_nvfp4
+        if activation != "none":
+            with torch.no_grad():
+                gemm_out = torch.matmul(activations_flat, dequantized_w.t())
+                if activation == "silu":
+                    sig = torch.sigmoid(gemm_out)
+                    grad_act = gemm_out * sig + sig * (1.0 - gemm_out * sig)
+                elif activation == "relu":
+                    grad_act = (gemm_out > 0).to(gemm_out.dtype)
+                else:
+                    grad_act = 1.0
+            grad_output_flat = grad_output_flat * grad_act
 
-        weights_fp32 = unpack_from_nvfp4(weights, scales, group_size).to(activations.dtype)
-    else:
-        scales_exp = scales.repeat_interleave(group_size, dim=-1).to(activations.dtype)
-        weights_fp32 = weights.to(activations.dtype) * scales_exp
+        grad_activations = torch.matmul(grad_output_flat, dequantized_w)
 
-    grad_activations_matmul = torch.matmul(grad_output_flat, weights_fp32)
-    grad_dequant = torch.matmul(grad_output_flat.t(), activations_flat)
-
-    scales_exp = scales.repeat_interleave(group_size, dim=-1).to(activations_flat.dtype)
-    grad_weights = grad_dequant * scales_exp
-
-    if weights.dtype == torch.uint8:
-        grad_scales = (grad_dequant * weights_fp32).view(N, -1, group_size).sum(dim=-1) / scales.to(
-            activations_flat.dtype
-        ).clamp(min=1e-12)
-    else:
-        grad_scales = (
-            (grad_dequant * weights.to(activations_flat.dtype)).view(N, -1, group_size).sum(dim=-1)
-        )
+        grad_dequant = torch.matmul(grad_output_flat.t(), activations_flat)  # (N, K)
+        # scales: (N, K // group_size)
+        scales_exp = scales.repeat_interleave(group_size, dim=-1).to(activations_flat.dtype)
+        grad_weights = grad_dequant * scales_exp
+        if weights.dtype == torch.uint8:
+            grad_scales = (grad_dequant * dequantized_w).view(N, -1, group_size).sum(
+                dim=-1
+            ) / scales.to(activations_flat.dtype).clamp(min=1e-12)
+        else:
+            grad_scales = (
+                (grad_dequant * weights.to(activations_flat.dtype))
+                .view(N, -1, group_size)
+                .sum(dim=-1)
+            )
 
     if len(orig_shape) != 2:
-        grad_activations_matmul = grad_activations_matmul.reshape(orig_shape)
+        grad_activations = grad_activations.reshape(*orig_shape)
 
-    return grad_weights, grad_activations_matmul, grad_scales
-
-
-def _fused_dequant_gemm_backward(
-    ctx: typing.Any, grad_output: torch.Tensor
-) -> tuple[typing.Any, ...]:
-    weights, activations, scales = ctx.saved_tensors
-    group_size = ctx.group_size
-    activation = ctx.activation
-
-    gw, ga, gs = _run_dequant_gemm_backward(  # type: ignore
-        grad_output, weights, activations, scales, group_size, activation
-    )
-    return gw, ga, gs, None, None
+    return grad_weights, grad_activations, grad_scales, None, None
 
 
 def _setup_context(ctx: typing.Any, inputs: tuple, output: typing.Any) -> None:
@@ -1079,11 +1071,9 @@ def fused_adaln_zero_op(
 ) -> torch.Tensor:
     if torch.compiler.is_compiling():
         eps = 1e-5
-        x_fp32 = x.float()
-        normalized = (x_fp32 - x_fp32.mean(dim=-1, keepdim=True)) / (
-            x_fp32.std(dim=-1, keepdim=True, unbiased=False) + eps
+        normalized = (x - x.mean(dim=-1, keepdim=True)) / (
+            x.std(dim=-1, keepdim=True, unbiased=False) + eps
         )
-        normalized = normalized.to(x.dtype)
         modulated = normalized * (1 + scale) + shift
         out = modulated * gate if gate is not None else modulated
         if weight is not None:
@@ -1214,24 +1204,19 @@ def _fused_adaln_zero_fake(
     return torch.empty_like(x)
 
 
-@torch.compiler.disable
-def _run_adaln_backward_with_autograd(
-    grad_output: torch.Tensor,
-    x: torch.Tensor,
-    scale: torch.Tensor,
-    shift: torch.Tensor,
-    gate: torch.Tensor | None,
-    weight: torch.Tensor | None,
-    bias: torch.Tensor | None,
+def _fused_adaln_zero_backward(
+    ctx: typing.Any, grad_output: torch.Tensor
 ) -> tuple[
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
+    torch.Tensor | None,
+    torch.Tensor | None,
+    torch.Tensor | None,
     torch.Tensor | None,
     torch.Tensor | None,
     torch.Tensor | None,
 ]:
+    x, scale, shift, gate, weight, bias = ctx.saved_tensors
     eps = 1e-5
+
     with torch.enable_grad():
         x_ = x.detach().requires_grad_(True)
         scale_ = scale.detach().requires_grad_(True)
@@ -1240,11 +1225,9 @@ def _run_adaln_backward_with_autograd(
         weight_ = weight.detach().requires_grad_(True) if weight is not None else None
         bias_ = bias.detach().requires_grad_(True) if bias is not None else None
 
-        x_fp32 = x_.float()
-        normalized = (x_fp32 - x_fp32.mean(dim=-1, keepdim=True)) / (
-            x_fp32.std(dim=-1, keepdim=True, unbiased=False) + eps
+        normalized = (x_ - x_.mean(dim=-1, keepdim=True)) / (
+            x_.std(dim=-1, keepdim=True, unbiased=False) + eps
         )
-        normalized = normalized.to(x_.dtype)
         modulated = normalized * (1 + scale_) + shift_
         out = modulated * gate_ if gate_ is not None else modulated
 
@@ -1270,14 +1253,6 @@ def _run_adaln_backward_with_autograd(
         gb = grads[idx] if bias_ is not None else None
 
     return gx, gs, gsh, gg, gw, gb
-
-
-def _fused_adaln_zero_backward(
-    ctx: typing.Any, grad_output: torch.Tensor
-) -> tuple[typing.Any, ...]:
-    x, scale, shift, gate, weight, bias = ctx.saved_tensors
-
-    return _run_adaln_backward_with_autograd(grad_output, x, scale, shift, gate, weight, bias)
 
 
 def _setup_context_adaln(ctx: typing.Any, inputs: tuple, output: typing.Any) -> None:
