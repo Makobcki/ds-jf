@@ -35,6 +35,7 @@ class DistillationTrainer:
         perceptual_loss_fn: nn.Module | None = None,
         adversarial_loss_fn: PatchDiscriminatorLoss | None = None,
         reward_loss_fn: RewardLoss | None = None,
+        consistency_loss_fn: Any | None = None,
         solver: Any | None = None,
         grad_clip: float | None = None,
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
@@ -63,19 +64,21 @@ class DistillationTrainer:
             raise ValueError("Both student and teacher models/pipelines must be provided.")
 
         self.discriminator = discriminator
-        if self.discriminator is None:
-            raise ValueError("Discriminator is required for distillation.")
+        # Discriminator is optional if using Consistency Distillation
+        pass
 
         self.dataloader = dataloader
         self.optimizer_g = optimizer_g
         self.optimizer_d = optimizer_d
 
-        if self.dataloader is None or self.optimizer_g is None or self.optimizer_d is None:
-            raise ValueError("DataLoader and Optimizers are required.")
+        if self.dataloader is None or self.optimizer_g is None:
+            raise ValueError("DataLoader and Optimizer_g are required.")
 
         self.perceptual_loss = perceptual_loss_fn
         self.adv_loss = adversarial_loss_fn
         self.reward_loss = reward_loss_fn
+        self.consistency_loss_fn = consistency_loss_fn
+        self.consistency_weight = 1.0
         self.grad_clip = grad_clip
         self.device = device
         self.adversarial_weight = adversarial_weight
@@ -152,7 +155,8 @@ class DistillationTrainer:
             if torch.cuda.is_available():
                 torch.cuda.set_device(local_rank)
                 self.student = self.student.to(f"cuda:{local_rank}")
-                self.discriminator = self.discriminator.to(f"cuda:{local_rank}")
+                if self.discriminator is not None:
+                    self.discriminator = self.discriminator.to(f"cuda:{local_rank}")
                 if self.teacher is not None:
                     self.teacher = self.teacher.to(f"cuda:{local_rank}")
                 if self.perceptual_loss is not None:
@@ -183,7 +187,10 @@ class DistillationTrainer:
                             pass
                     if lr_scheduler is not None:
                         lr_scheduler.optimizer = optimizer_g
-            if self.discriminator.__class__.__name__ != "FullyShardedDataParallel":
+            if (
+                self.discriminator is not None
+                and self.discriminator.__class__.__name__ != "FullyShardedDataParallel"
+            ):
                 self.discriminator = FSDP(self.discriminator, process_group=dp_group)
                 if optimizer_d is not None:
                     old_opt_d_state = optimizer_d.state_dict()
@@ -206,7 +213,8 @@ class DistillationTrainer:
         else:
             self.student.to(device)
             self.teacher.to(device)
-            self.discriminator.to(device)
+            if self.discriminator is not None:
+                self.discriminator.to(device)
             if self.perceptual_loss is not None:
                 self.perceptual_loss.to(device)
 
@@ -236,7 +244,6 @@ class DistillationTrainer:
         Returns:
             Tuple of (d_loss, g_loss, metrics_dict).
         """
-        assert self.discriminator is not None
         assert self.adv_loss is not None
         assert self.solver is not None
         assert self.perceptual_loss is not None
@@ -277,24 +284,39 @@ class DistillationTrainer:
         student_outputs = self.solver.solve(student_backbone, noise, cond)
 
         # 1. Discriminator Loss
-        d_loss = self.adv_loss.compute_d_loss(
-            self.discriminator, real_outputs, student_outputs.detach()
-        )
+        if self.discriminator is not None and getattr(self, "adv_loss", None) is not None:
+            d_loss = self.adv_loss.compute_d_loss(
+                self.discriminator, real_outputs, student_outputs.detach()
+            )
+        else:
+            d_loss = torch.tensor(0.0, device=self.device)
 
         # 2. Generator Loss
-        g_adv_loss = self.adv_loss.compute_g_loss(self.discriminator, student_outputs)
-        p_loss = self.perceptual_loss(student_outputs, real_outputs)
+        g_adv_loss = torch.tensor(0.0, device=self.device)
+        if self.discriminator is not None and getattr(self, "adv_loss", None) is not None:
+            g_adv_loss = self.adv_loss.compute_g_loss(self.discriminator, student_outputs)
+
+        p_loss = torch.tensor(0.0, device=self.device)
+        if self.perceptual_loss is not None:
+            p_loss = self.perceptual_loss(student_outputs, real_outputs)
+
         mse_loss = nn.functional.mse_loss(student_outputs, real_outputs)
 
         r_loss = torch.tensor(0.0, device=self.device)
         if self.reward_loss is not None:
             r_loss = self.reward_loss(student_outputs, cond)
 
+        c_loss = torch.tensor(0.0, device=self.device)
+        if hasattr(self, "consistency_loss_fn") and self.consistency_loss_fn is not None:
+            block_idx = torch.randint(0, self.consistency_loss_fn.num_blocks, (1,)).item()
+            c_loss = self.consistency_loss_fn(student_outputs, real_outputs.detach(), block_idx)
+
         total_g_loss = (
             self.mse_weight * mse_loss
             + self.adversarial_weight * g_adv_loss
             + self.perceptual_weight * p_loss
             + self.reward_weight * r_loss
+            + getattr(self, "consistency_weight", 1.0) * c_loss
         )
 
         metrics = {
@@ -303,6 +325,7 @@ class DistillationTrainer:
             "g_adv_loss": g_adv_loss.detach(),
             "perceptual_loss": p_loss.detach(),
             "reward_loss": r_loss.detach(),
+            "consistency_loss": c_loss.detach(),
         }
 
         return d_loss, total_g_loss, metrics
@@ -318,9 +341,7 @@ class DistillationTrainer:
         """
         assert self.dataloader is not None
         assert self.optimizer_g is not None
-        assert self.optimizer_d is not None
         assert self.student is not None
-        assert self.discriminator is not None
 
         if hasattr(self.dataloader, "sampler") and hasattr(self.dataloader.sampler, "set_epoch"):
             self.dataloader.sampler.set_epoch(epoch)  # type: ignore
@@ -328,7 +349,8 @@ class DistillationTrainer:
         self.student.train()
         # Ensure unique permutation and noise per epoch even across resumes
         torch.manual_seed(42 + epoch)
-        self.discriminator.train()
+        if self.discriminator is not None:
+            self.discriminator.train()
 
         total_g_loss = 0.0
         total_d_loss = 0.0
@@ -340,7 +362,8 @@ class DistillationTrainer:
         model_dtype = next(self.student.parameters()).dtype
 
         self.optimizer_g.zero_grad(set_to_none=True)
-        self.optimizer_d.zero_grad(set_to_none=True)
+        if self.optimizer_d is not None:
+            self.optimizer_d.zero_grad(set_to_none=True)
 
         import time
 
@@ -359,7 +382,8 @@ class DistillationTrainer:
             g_loss = g_loss / self.gradient_accumulation_steps
 
             # We backward D first, then G
-            d_loss.backward()
+            if self.discriminator is not None and d_loss.requires_grad:
+                d_loss.backward()
             g_loss.backward()
 
             accum_d_loss += metrics["d_loss"]
@@ -380,14 +404,17 @@ class DistillationTrainer:
                         if param.grad is not None:
                             dist.all_reduce(param.grad, group=cp_group)
                             param.grad.div_(dist.get_world_size(cp_group))
-                    for param in self.discriminator.parameters():
+                    for param in (
+                        self.discriminator.parameters() if self.discriminator is not None else []
+                    ):
                         if param.grad is not None:
                             dist.all_reduce(param.grad, group=cp_group)
                             param.grad.div_(dist.get_world_size(cp_group))
 
                 if self.grad_clip is not None:
                     grad_norm_d = torch.nn.utils.clip_grad_norm_(
-                        self.discriminator.parameters(), self.grad_clip
+                        (self.discriminator.parameters() if self.discriminator is not None else []),
+                        self.grad_clip,
                     )
                     grad_norm_g = torch.nn.utils.clip_grad_norm_(
                         self.student.parameters(), self.grad_clip
@@ -400,10 +427,12 @@ class DistillationTrainer:
                             "Stats/GradNorm_G", grad_norm_g.item(), self.global_step
                         )
 
-                self.optimizer_d.step()
+                if self.optimizer_d is not None:
+                    self.optimizer_d.step()
                 self.optimizer_g.step()
 
-                self.optimizer_d.zero_grad(set_to_none=True)
+                if self.optimizer_d is not None:
+                    self.optimizer_d.zero_grad(set_to_none=True)
                 self.optimizer_g.zero_grad(set_to_none=True)
 
                 if self.lr_scheduler is not None:
@@ -507,7 +536,11 @@ class DistillationTrainer:
                     param_norm_d = (
                         sum(
                             p.norm().item() ** 2
-                            for p in self.discriminator.parameters()
+                            for p in (
+                                self.discriminator.parameters()
+                                if self.discriminator is not None
+                                else []
+                            )
                             if p.requires_grad
                         )
                         ** 0.5
@@ -534,17 +567,24 @@ class DistillationTrainer:
                     if param.grad is not None:
                         dist.all_reduce(param.grad, group=cp_group)
                         param.grad.div_(dist.get_world_size(cp_group))
-                for param in self.discriminator.parameters():
+                for param in (
+                    self.discriminator.parameters() if self.discriminator is not None else []
+                ):
                     if param.grad is not None:
                         dist.all_reduce(param.grad, group=cp_group)
                         param.grad.div_(dist.get_world_size(cp_group))
 
             if self.grad_clip is not None:
-                torch.nn.utils.clip_grad_norm_(self.discriminator.parameters(), self.grad_clip)
+                torch.nn.utils.clip_grad_norm_(
+                    (self.discriminator.parameters() if self.discriminator is not None else []),
+                    self.grad_clip,
+                )
                 torch.nn.utils.clip_grad_norm_(self.student.parameters(), self.grad_clip)
-            self.optimizer_d.step()
+            if self.optimizer_d is not None:
+                self.optimizer_d.step()
             self.optimizer_g.step()
-            self.optimizer_d.zero_grad(set_to_none=True)
+            if self.optimizer_d is not None:
+                self.optimizer_d.zero_grad(set_to_none=True)
             self.optimizer_g.zero_grad(set_to_none=True)
             if self.lr_scheduler is not None:
                 self.lr_scheduler.step()
