@@ -103,10 +103,20 @@ def main() -> None:
     # Map old keys to new keys for backwards compatibility
     new_state = {}
     for k, v in checkpoint_state.items():
+        # Remove torch.compile prefixes
+        k = k.replace("._orig_mod.", ".")
+
+        # If the checkpoint is from DSJFPipeline, the flow model is under "backbone."
+        # But DualSpaceJambaFlow state dict expects "backbone." for the Jamba2DBackbone
+        # So "backbone.backbone." becomes "backbone.", and "backbone.mlp." becomes "mlp."
+        if k.startswith("backbone."):
+            k = k[len("backbone.") :]
+
         if "in_proj_weight" in k:
             k = k.replace("in_proj_weight", "in_proj.weight")
         if "in_proj_bias" in k:
             k = k.replace("in_proj_bias", "in_proj.bias")
+
         new_state[k] = v
 
     missing_keys, unexpected_keys = model.load_state_dict(new_state, strict=False)
