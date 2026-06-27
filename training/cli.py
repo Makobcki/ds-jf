@@ -301,7 +301,9 @@ def main() -> None:
                 cond = overfit_batch["text_embeddings"].to(device, dtype=pipe_dtype)
                 latents = overfit_batch["latents"].to(device, dtype=pipe_dtype)
 
-                generated_images = pipeline.generate(cond, num_steps=16)
+                # Use the actual latent size from the batch to match training resolution
+                b, c, h, w = latents.shape
+                generated_images = pipeline.generate(cond, num_steps=16, latent_size=h)
                 original_images = pipeline.decode(latents)
 
                 os.makedirs("overfit_output", exist_ok=True)
