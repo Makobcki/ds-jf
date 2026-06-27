@@ -87,11 +87,11 @@ class ContinuousFlowMatching(nn.Module):
         # Sample random times t
         if self.time_sampling == "logit-normal":
             # Logit-Normal sampling (m=0, std=1.0) to focus on mid-timesteps
-            randn_t = torch.randn(batch_size, device=x1.device, dtype=x1.dtype)
+            randn_t = torch.randn(batch_size, device=x1.device, dtype=x1.dtype, generator=generator)
             t = torch.sigmoid(randn_t)
         else:
             # Uniform sampling
-            t = torch.rand(batch_size, device=x1.device, dtype=x1.dtype)
+            t = torch.rand(batch_size, device=x1.device, dtype=x1.dtype, generator=generator)
 
         # Warp t for broadcasting to match x1 dimensions
         t_broadcast = t.view(batch_size, *([1] * (x1.ndim - 1)))
@@ -99,7 +99,7 @@ class ContinuousFlowMatching(nn.Module):
         # Compute straight-line interpolation path xt (Rectified Flow)
         # mathematically aligned with target velocity u_t = x1 - x0
         # Add sigma_min noise for trajectory regularization
-        noise = torch.randn(x0.shape, device=x1.device, dtype=x1.dtype)
+        noise = torch.randn(x0.shape, device=x1.device, dtype=x1.dtype, generator=generator)
         xt = t_broadcast * x1 + (1 - t_broadcast) * x0 + self.sigma_min * noise
 
         # Ground truth target velocity: u_t(x1, x0) = x1 - x0
@@ -155,35 +155,43 @@ class EulerODESolver:
         Returns:
             Final state after integration.
         """
-        xt = x0.clone()
-        dt = 1.0 / self.steps
+        x0_orig_dtype = x0.dtype
+        if reverse and x0.is_cuda:
+            x0 = x0.to(torch.bfloat16)
+            ctx = torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+        else:
+            ctx = contextlib.nullcontext()
 
-        # Generate timesteps schedule
-        t_seq = torch.linspace(0.0, 1.0, self.steps + 1, device=x0.device, dtype=x0.dtype)
-        if reverse:
-            t_seq = t_seq.flip(0)
+        with ctx:
+            xt = x0.clone()
+            dt = 1.0 / self.steps
 
-        for i in range(self.steps):
-            logger.debug(f"Step [{i + 1}/{self.steps}] (NFE: {i + 1})")
-            t = t_seq[i]
-            t_tensor = t.expand(x0.shape[0]).contiguous()
+            # Generate timesteps schedule
+            t_seq = torch.linspace(0.0, 1.0, self.steps + 1, device=x0.device, dtype=x0.dtype)
+            if reverse:
+                t_seq = t_seq.flip(0)
 
-            if torch.compiler.is_compiling() or hasattr(
-                torch.compiler, "cudagraph_mark_step_begin"
-            ):
-                with contextlib.suppress(Exception):
-                    torch.compiler.cudagraph_mark_step_begin()
+            for i in range(self.steps):
+                logger.debug(f"Step [{i + 1}/{self.steps}] (NFE: {i + 1})")
+                t = t_seq[i]
+                t_tensor = t.expand(x0.shape[0]).contiguous()
 
-            # Predict velocity
-            vt = model(xt, t_tensor, cond, **kwargs)
-            if isinstance(vt, tuple):
-                vt = vt[0]
+                if torch.compiler.is_compiling() or hasattr(
+                    torch.compiler, "cudagraph_mark_step_begin"
+                ):
+                    with contextlib.suppress(Exception):
+                        torch.compiler.cudagraph_mark_step_begin()
 
-            # Update step
-            step_dir = -dt if reverse else dt
-            xt = xt + step_dir * vt
+                # Predict velocity
+                vt = model(xt, t_tensor, cond, **kwargs)
+                if isinstance(vt, tuple):
+                    vt = vt[0]
 
-        return xt
+                # Update step
+                step_dir = -dt if reverse else dt
+                xt = xt + step_dir * vt
+
+            return xt.to(x0_orig_dtype)
 
 
 class HeunODESolver:

@@ -93,3 +93,64 @@ def test_heun_solver_bfloat16_inversion() -> None:
     else:
         assert torch.float32 in model.dtypes_seen
     assert out_inv.dtype == torch.float32, "Solver should restore original dtype after inversion"
+
+
+def test_euler_solver_bfloat16_inversion() -> None:
+    """Verifies that EulerODESolver strictly uses bfloat16 precision during ODE inversion phase."""
+    batch_size = 2
+    c, h, w = 4, 8, 8
+    import os
+
+    device = "cuda" if torch.cuda.is_available() and not os.environ.get("TEST_ON_CPU") else "cpu"
+    x0 = torch.randn(batch_size, c, h, w, dtype=torch.float32, device=device)
+
+    class MockModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dtypes_seen = set()
+
+        def forward(self, xt, t, cond=None):
+            self.dtypes_seen.add(xt.dtype)
+            return xt
+
+    model = MockModel().to(device)
+    solver = EulerODESolver(steps=2)
+
+    # Forward phase (generation) -> should keep float32
+    out_gen = solver.solve(model, x0, reverse=False)
+    assert torch.float32 in model.dtypes_seen
+    assert torch.bfloat16 not in model.dtypes_seen
+    assert out_gen.dtype == torch.float32
+
+    model.dtypes_seen.clear()
+
+    # Reverse phase (inversion) -> should use bfloat16 but return original dtype
+    out_inv = solver.solve(model, x0, reverse=True)
+    if x0.is_cuda:
+        assert torch.bfloat16 in model.dtypes_seen
+        assert torch.float32 not in model.dtypes_seen
+    else:
+        assert torch.float32 in model.dtypes_seen
+    assert out_inv.dtype == torch.float32, "Solver should restore original dtype after inversion"
+
+
+def test_cfm_deterministic_seed() -> None:
+    """Verifies that ContinuousFlowMatching.compute_loss is deterministic when seed is provided."""
+    batch_size = 2
+    c, h, w = 4, 8, 8
+    x1 = torch.randn(batch_size, c, h, w)
+    x0 = torch.randn(batch_size, c, h, w)
+    cond = torch.randn(batch_size, 77, 1024)
+
+    class MockModel(nn.Module):
+        def forward(self, xt, t, cond=None):
+            return xt
+
+    model = MockModel()
+    cfm = ContinuousFlowMatching()
+
+    # Compute loss twice with same seed
+    loss1, _ = cfm.compute_loss(model, x1, x0, cond, seed=42)
+    loss2, _ = cfm.compute_loss(model, x1, x0, cond, seed=42)
+
+    assert torch.allclose(loss1, loss2), "CFM loss calculation is not deterministic with same seed"

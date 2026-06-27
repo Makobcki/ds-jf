@@ -334,3 +334,33 @@ def test_compiled_pipeline_forward() -> None:
     # Check gradients
     bb_grads = sum(1 for p in pipeline.backbone.parameters() if p.grad is not None)
     assert bb_grads > 0, "No gradients reached compiled backbone"
+
+
+def test_pipeline_generate_dtype_mismatch() -> None:
+    """Verifies that pipeline.generate() handles dtype mismatches gracefully on CUDA."""
+    import pytest
+
+    if not torch.cuda.is_available():
+        pytest.skip("Requires CUDA")
+
+    pipeline = _make_small_pipeline()
+    pipeline.to(device="cuda", dtype=torch.bfloat16)
+    pipeline.eval()
+
+    # Pass text_embeddings in float32 (common CLIP output)
+    text_emb = torch.randn(2, 77, 1024, device="cuda", dtype=torch.float32)
+
+    # This should not raise dtype mismatch errors
+    try:
+        images = pipeline.generate(
+            text_embeddings=text_emb,
+            num_steps=2,
+            solver_type="euler",
+            latent_size=4,
+        )
+        assert images.dtype == torch.bfloat16 or images.dtype == torch.float32
+    except RuntimeError as e:
+        if "should be the same" in str(e) or "expected" in str(e):
+            pytest.fail(f"Pipeline crashed due to dtype mismatch: {e}")
+        else:
+            raise e

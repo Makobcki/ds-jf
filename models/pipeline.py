@@ -420,16 +420,19 @@ class DSJFPipeline(nn.Module):
         Returns:
             Generated images of shape (B, 3, H, W) in range [-1, 1].
         """
+        backbone_param = next(self.backbone.parameters(), None)
+        model_dtype = backbone_param.dtype if backbone_param is not None else torch.float32
+
         if text_embeddings is not None:
             batch_size = text_embeddings.shape[0]
             device = text_embeddings.device
-            dtype = text_embeddings.dtype
+            text_embeddings = text_embeddings.to(dtype=model_dtype)
         else:
             device = next(self.parameters()).device
-            dtype = next(self.parameters()).dtype
             text_embeddings = self._make_dummy_text_embeddings(
-                batch_size, device=device, dtype=dtype
+                batch_size, device=device, dtype=model_dtype
             )
+        dtype = model_dtype
 
         lat_size = latent_size or self.latent_size
 
@@ -511,12 +514,16 @@ class DSJFPipeline(nn.Module):
         """
         batch_size = images.shape[0]
 
+        backbone_param = next(self.backbone.parameters(), None)
+        model_dtype = backbone_param.dtype if backbone_param is not None else torch.float32
+
         if text_embeddings is None:
             device = images.device
-            dtype = images.dtype
             text_embeddings = self._make_dummy_text_embeddings(
-                batch_size, device=device, dtype=dtype
+                batch_size, device=device, dtype=model_dtype
             )
+        else:
+            text_embeddings = text_embeddings.to(dtype=model_dtype)
 
         # 1. Encode
         if images.shape[1] == 3:
@@ -610,10 +617,15 @@ class DSJFPipeline(nn.Module):
         """
         batch_size = images.shape[0]
 
+        backbone_param = next(self.backbone.parameters(), None)
+        model_dtype = backbone_param.dtype if backbone_param is not None else torch.float32
+
         if text_embeddings is None:
             text_embeddings = self._make_dummy_text_embeddings(
-                batch_size, device=images.device, dtype=images.dtype
+                batch_size, device=images.device, dtype=model_dtype
             )
+        else:
+            text_embeddings = text_embeddings.to(dtype=model_dtype)
 
         # Encode source image to latent space
         enc_out = self.encode(images)
@@ -695,6 +707,13 @@ class DSJFPipeline(nn.Module):
                 - 'source_latents': Encoded source latents.
                 - 'num_inversion_steps': Actual inversion steps used.
         """
+        backbone_param = next(self.backbone.parameters(), None)
+        model_dtype = backbone_param.dtype if backbone_param is not None else torch.float32
+
+        target_text_embeddings = target_text_embeddings.to(dtype=model_dtype)
+        if source_text_embeddings is not None:
+            source_text_embeddings = source_text_embeddings.to(dtype=model_dtype)
+
         # Phase 1: Forward — ODE inversion of source image
         inv_result = self.invert(
             images=source_images,
