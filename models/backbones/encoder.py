@@ -114,11 +114,12 @@ class UnifiedDualHeadEncoder(nn.Module):
         quantized = quantized_flat_ste.view(b, h, w, c).permute(0, 3, 1, 2).contiguous()
         return quantized, commit_loss
 
-    def forward(self, img: torch.Tensor) -> dict[str, Any]:
+    def forward(self, img: torch.Tensor, use_warp_specialization: bool = False) -> dict[str, Any]:
         """Forward pass of the Unified Encoder.
 
         Args:
             img: Image tensor of shape (B, 3, H, W).
+            use_warp_specialization: Whether to use TMA warp-specialized kernel.
 
         Returns:
             A dictionary containing:
@@ -131,6 +132,11 @@ class UnifiedDualHeadEncoder(nn.Module):
         b, c, h, w = shared_feats.shape
 
         if img.device.type == "cuda":
+            if use_warp_specialization:
+                from kernels.warp_specialized_encoder import warp_specialized_encoder_forward
+
+                return warp_specialized_encoder_forward(self, img, shared_feats)
+
             if self.stream_sem is None or self.stream_sem.device != img.device:
                 self.stream_sem = torch.cuda.Stream(device=img.device, priority=-1)
 
