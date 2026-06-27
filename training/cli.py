@@ -291,6 +291,35 @@ def main() -> None:
         if trainer.writer is not None:
             trainer.writer.close()
 
+        if is_overfit and overfit_batch is not None:
+            logger.info("Generating overfit validation samples...")
+            pipeline.eval()
+            with torch.no_grad():
+                import torchvision.utils as vutils
+
+                cond = overfit_batch["text_embeddings"].to(device, dtype=pipeline.dtype)
+                latents = overfit_batch["latents"].to(device, dtype=pipeline.dtype)
+
+                generated_images = pipeline.generate(cond, num_steps=16)
+                original_images = pipeline.decode(latents)
+
+                os.makedirs("overfit_output", exist_ok=True)
+                vutils.save_image(
+                    generated_images,
+                    "overfit_output/generated.png",
+                    normalize=True,
+                    value_range=(-1, 1),
+                )
+                vutils.save_image(
+                    original_images,
+                    "overfit_output/original.png",
+                    normalize=True,
+                    value_range=(-1, 1),
+                )
+                logger.info(
+                    "Saved overfit samples to overfit_output/generated.png and original.png"
+                )
+
     elif args.mode == "distillation":
         logger.info("Building Jamba-2D model backbones for distillation...")
         from models.backbones.jamba_2d import DualSpaceJambaFlow, Jamba2DBackbone
