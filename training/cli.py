@@ -146,8 +146,6 @@ def main() -> None:
     )
 
     is_overfit = args.mode == "overfit"
-    if is_overfit:
-        grad_accum = 1
 
     if args.mode in ("base", "overfit"):
         logger.info("Building DSJFPipeline (end-to-end mode)...")
@@ -210,8 +208,7 @@ def main() -> None:
                 "Resumed at epoch %d, global_step %d", start_epoch, ckpt_info["global_step"]
             )
 
-        if is_overfit:
-            train_cfg["training"]["learning_rate"] = 1e-3
+        # Removed learning rate override for overfit to match ds-train
 
         trainer = BaseFlowTrainer(
             pipeline=pipeline,
@@ -236,31 +233,18 @@ def main() -> None:
         is_overfit = args.mode == "overfit"
         overfit_batch = None
         if is_overfit:
-            overfit_steps = train_cfg["training"]["overfitting"].get("steps", 100)
             logger.info(
-                "Overfit mode enabled. Extracting 1 microbatch to train for %d steps.",
-                overfit_steps,
+                "Overfit mode enabled. Extracting 1 microbatch to train.",
             )
             overfit_loader = DualSpaceDataLoader(
                 dataset,
-                batch_size=1,
+                batch_size=train_cfg["training"]["batch_size"],
                 num_workers=0,
                 shuffle=False,
             )
             overfit_batch = next(iter(overfit_loader))
-            trainer.dataloader = SingleBatchDataLoader(overfit_batch, overfit_steps)  # type: ignore
-            trainer.total_steps = overfit_steps // max(1, grad_accum)
+            trainer.dataloader = SingleBatchDataLoader(overfit_batch, len(dataloader))  # type: ignore
             trainer.is_overfit = True
-            num_epochs = 1
-            start_epoch = 0
-
-            # Recreate scheduler for overfit steps
-            from training.optim.scheduler import get_lr_scheduler
-
-            num_training_steps = overfit_steps
-            num_warmup_steps = max(1, int(num_training_steps * warmup_pct))
-            scheduler = get_lr_scheduler(optimizer, num_warmup_steps, num_training_steps)
-            trainer.lr_scheduler = scheduler
 
         logger.info("Starting Pipeline training loop for %d epochs...", num_epochs)
         for epoch in range(start_epoch, num_epochs):
@@ -271,19 +255,18 @@ def main() -> None:
             if avg_loss < best_loss:
                 best_loss = avg_loss
 
-            if not is_overfit:
-                checkpoint_path = os.path.join(checkpoint_dir, f"pipeline_epoch_{epoch + 1}.pt")
-                save_checkpoint(
-                    checkpoint_path,
-                    pipeline,
-                    optimizer,
-                    scheduler,
-                    epoch + 1,
-                    trainer.global_step,
-                    best_loss,
-                    ema_state=ema.state_dict(),
-                )
-                logger.info("Saved checkpoint to %s", checkpoint_path)
+            checkpoint_path = os.path.join(checkpoint_dir, f"pipeline_epoch_{epoch + 1}.pt")
+            save_checkpoint(
+                checkpoint_path,
+                pipeline,
+                optimizer,
+                scheduler,
+                epoch + 1,
+                trainer.global_step,
+                best_loss,
+                ema_state=ema.state_dict(),
+            )
+            logger.info("Saved checkpoint to %s", checkpoint_path)
 
             if should_stop:
                 logger.info("Training interrupted by signal. Checkpoint saved. Exiting.")
@@ -299,7 +282,8 @@ def main() -> None:
                         device, dtype=dataset_dtype
                     ),
                     batch_size=overfit_batch["latents"].shape[0],
-                    num_steps=50,
+                    num_steps=4,
+                    solver_type="heun",
                     latent_size=overfit_batch["latents"].shape[-1],
                     generator=g,
                 )
