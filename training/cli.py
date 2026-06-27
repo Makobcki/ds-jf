@@ -170,7 +170,10 @@ def main() -> None:
         logger.info("Model Pipeline initialized. Total parameters: %.2f M", num_params / 1e6)
 
         opt_type = train_cfg["training"].get("optimizer", "adamw").lower()
-        lr = float(train_cfg["training"]["learning_rate"])
+        if is_overfit and "lr" in train_cfg["training"].get("overfitting", {}):
+            lr = float(train_cfg["training"]["overfitting"]["lr"])
+        else:
+            lr = float(train_cfg["training"]["learning_rate"])
         if opt_type == "adamw_8bit" or opt_type == "adamw8bit":
             import bitsandbytes as bnb
 
@@ -209,9 +212,6 @@ def main() -> None:
             logger.info(
                 "Resumed at epoch %d, global_step %d", start_epoch, ckpt_info["global_step"]
             )
-
-        if is_overfit:
-            train_cfg["training"]["learning_rate"] = 1e-3
 
         trainer = BaseFlowTrainer(
             pipeline=pipeline,
@@ -341,7 +341,10 @@ def main() -> None:
         num_params = sum(p.numel() for p in model.parameters())
         logger.info("Student Model initialized. Total parameters: %.2f M", num_params / 1e6)
         opt_type = train_cfg["training"].get("optimizer", "adamw").lower()
-        lr = float(train_cfg["training"]["learning_rate"])
+        if is_overfit and "lr" in train_cfg["training"].get("overfitting", {}):
+            lr = float(train_cfg["training"]["overfitting"]["lr"])
+        else:
+            lr = float(train_cfg["training"]["learning_rate"])
         if opt_type == "adamw_8bit" or opt_type == "adamw8bit":
             import bitsandbytes as bnb
 

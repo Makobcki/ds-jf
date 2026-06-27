@@ -27,6 +27,7 @@ training:
 
   overfitting:
     steps: 1500
+    lr: 1.0e-3
 
   ema:
     decay: 0.9999

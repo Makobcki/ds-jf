@@ -181,6 +181,10 @@ def validate_training_config(cfg: dict[str, Any]) -> None:
             not isinstance(overfitting["steps"], int) or overfitting["steps"] <= 0
         ):
             raise ValidationError("'training.overfitting.steps' must be a positive integer.")
+        if "lr" in overfitting and (
+            not isinstance(overfitting["lr"], (float, int)) or overfitting["lr"] <= 0
+        ):
+            raise ValidationError("'training.overfitting.lr' must be a positive number.")
 
     # Flow Matching
     if "flow_matching" not in training:
