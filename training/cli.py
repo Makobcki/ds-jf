@@ -297,8 +297,9 @@ def main() -> None:
             with torch.no_grad():
                 import torchvision.utils as vutils
 
-                cond = overfit_batch["text_embeddings"].to(device, dtype=pipeline.dtype)
-                latents = overfit_batch["latents"].to(device, dtype=pipeline.dtype)
+                pipe_dtype = next(pipeline.parameters()).dtype
+                cond = overfit_batch["text_embeddings"].to(device, dtype=pipe_dtype)
+                latents = overfit_batch["latents"].to(device, dtype=pipe_dtype)
 
                 generated_images = pipeline.generate(cond, num_steps=16)
                 original_images = pipeline.decode(latents)
