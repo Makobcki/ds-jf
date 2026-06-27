@@ -670,34 +670,21 @@ class Jamba2DBackbone(nn.Module):
                     "NVFP8",
                 )
 
-                if torch.compiler.is_compiling():
-                    # Let AOT Autograd handle rematerialization instead of manual checkpoint
-                    x, r_loss = block(
+                with mxfp8_activation_checkpointing(use_mxfp8):
+                    x, r_loss = checkpoint(  # type: ignore
+                        block,
                         x,
-                        coords=coords,
-                        cond_emb=cond_emb,
-                        text_cond=text_cond,
-                        h=h,
-                        w=w,
+                        coords,
+                        cond_emb,
+                        text_cond,
+                        h,
+                        w,
+                        None,
+                        None,
+                        use_reentrant=False,
                     )
                     if r_loss is not None:
                         router_losses.append(r_loss)
-                else:
-                    with mxfp8_activation_checkpointing(use_mxfp8):
-                        x, r_loss = checkpoint(  # type: ignore
-                            block,
-                            x,
-                            coords,
-                            cond_emb,
-                            text_cond,
-                            h,
-                            w,
-                            None,
-                            None,
-                            use_reentrant=False,
-                        )
-                        if r_loss is not None:
-                            router_losses.append(r_loss)
             else:
                 x, r_loss = block(
                     x,

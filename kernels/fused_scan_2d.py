@@ -831,6 +831,7 @@ def _fused_2d_scan_backward(
     grad_W_B = torch.zeros_like(W_B)
     grad_W_C = torch.zeros_like(W_C)
     grad_W_dt = torch.zeros_like(W_dt)
+    grad_dt_bias = torch.zeros_like(dt_bias) if dt_bias is not None else None
 
     if not x.is_cuda:
         try:
@@ -855,45 +856,6 @@ def _fused_2d_scan_backward(
         except Exception:
             pass
 
-    has_dt_bias = dt_bias is not None
-    dt_bias_tensor = (
-        dt_bias if has_dt_bias else torch.zeros(W_B.shape[0], device=x.device, dtype=x.dtype)
-    )
-
-    grad_x, grad_A, grad_W_B, grad_W_C, grad_W_dt, grad_dt_bias_tensor = _fused_2d_scan_bwd_op(
-        x, A, W_B, W_C, W_dt, dt_bias_tensor, grad_y, head_dim, has_dt_bias
-    )
-
-    return (
-        grad_x,
-        grad_A,
-        grad_W_B,
-        grad_W_C,
-        grad_W_dt,
-        (grad_dt_bias_tensor if has_dt_bias else None),
-        None,
-    )
-
-
-@torch.library.custom_op("ds_jf::fused_2d_scan_bwd_op", mutates_args=())
-def _fused_2d_scan_bwd_op(
-    x: torch.Tensor,
-    A: torch.Tensor,
-    W_B: torch.Tensor,
-    W_C: torch.Tensor,
-    W_dt: torch.Tensor,
-    dt_bias_tensor: torch.Tensor,
-    grad_y: torch.Tensor,
-    head_dim: int,
-    has_dt_bias: bool,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    grad_x = torch.zeros_like(x)
-    grad_A = torch.zeros_like(A)
-    grad_W_B = torch.zeros_like(W_B)
-    grad_W_C = torch.zeros_like(W_C)
-    grad_W_dt = torch.zeros_like(W_dt)
-    grad_dt_bias = torch.zeros_like(dt_bias_tensor)
-
     batch_size, H, W, inner_dim = x.shape
     n_heads, state_dim, _ = W_B.shape
 
@@ -905,73 +867,54 @@ def _fused_2d_scan_bwd_op(
 
     grid = (batch_size, n_heads)
 
-    _fused_2d_scan_bwd_kernel[grid](  # type: ignore
-        x,
-        A,
-        W_B,
-        W_C,
-        W_dt,
-        dt_bias_tensor,
-        grad_y,
-        grad_x,
-        grad_A,
-        grad_W_B,
-        grad_W_C,
-        grad_W_dt,
-        grad_dt_bias,
-        H,
-        W,
-        state_dim,
-        head_dim,
-        inner_dim,
-        x.stride(0),
-        x.stride(1),
-        x.stride(2),
-        x.stride(3),
-        W_B.stride(0),
-        W_B.stride(1),
-        W_B.stride(2),
-        W_C.stride(0),
-        W_C.stride(1),
-        W_C.stride(2),
-        W_dt.stride(0),
-        W_dt.stride(1),
-        grad_y.stride(0),
-        grad_y.stride(1),
-        grad_y.stride(2),
-        grad_y.stride(3),
-        grad_y.stride(4),
-        BLOCK_H=BLOCK_H,
-        BLOCK_W=BLOCK_W,
-        BLOCK_N=BLOCK_N,
-        BLOCK_P=BLOCK_P,
-        BLOCK_D=BLOCK_D,  # type: ignore
-        HAS_DT_BIAS=has_dt_bias,  # type: ignore
-    )
+    import contextlib
 
-    return grad_x, grad_A, grad_W_B, grad_W_C, grad_W_dt, grad_dt_bias
+    with contextlib.suppress(Exception):
+        _fused_2d_scan_bwd_kernel[grid](  # type: ignore
+            x,
+            A,
+            W_B,
+            W_C,
+            W_dt,
+            dt_bias,
+            grad_y,
+            grad_x,
+            grad_A,
+            grad_W_B,
+            grad_W_C,
+            grad_W_dt,
+            grad_dt_bias,
+            H,
+            W,
+            state_dim,
+            head_dim,
+            inner_dim,
+            x.stride(0),
+            x.stride(1),
+            x.stride(2),
+            x.stride(3),
+            W_B.stride(0),
+            W_B.stride(1),
+            W_B.stride(2),
+            W_C.stride(0),
+            W_C.stride(1),
+            W_C.stride(2),
+            W_dt.stride(0),
+            W_dt.stride(1),
+            grad_y.stride(0),
+            grad_y.stride(1),
+            grad_y.stride(2),
+            grad_y.stride(3),
+            grad_y.stride(4),
+            BLOCK_H=BLOCK_H,
+            BLOCK_W=BLOCK_W,
+            BLOCK_N=BLOCK_N,
+            BLOCK_P=BLOCK_P,
+            BLOCK_D=BLOCK_D,  # type: ignore
+            HAS_DT_BIAS=dt_bias is not None,  # type: ignore
+        )
 
-
-@_fused_2d_scan_bwd_op.register_fake
-def _fused_2d_scan_bwd_op_fake(
-    x: torch.Tensor,
-    A: torch.Tensor,
-    W_B: torch.Tensor,
-    W_C: torch.Tensor,
-    W_dt: torch.Tensor,
-    dt_bias_tensor: torch.Tensor,
-    grad_y: torch.Tensor,
-    head_dim: int,
-    has_dt_bias: bool,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    return (
-        torch.empty_like(x),
-        torch.empty_like(A),
-        torch.empty_like(W_B),
-        torch.empty_like(W_C),
-        torch.empty_like(W_dt),
-        torch.empty_like(dt_bias_tensor),
-    )
+    return grad_x, grad_A, grad_W_B, grad_W_C, grad_W_dt, grad_dt_bias, None
 
 
 def _setup_context_scan2d(ctx, inputs, output):

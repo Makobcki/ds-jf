@@ -1,7 +1,6 @@
 """Custom OpenAI Triton kernels for weight dequantization, GEMM, and activation fusion."""
 
 import logging
-import typing
 from collections.abc import Callable
 from typing import Any
 
@@ -438,7 +437,7 @@ def fused_dequant_gemm_backward_w_s_kernel(
     tl.store(ds_tile_ptr, ds_val.to(DTYPE), mask=w_mask)
 
 
-@torch.library.custom_op("ds_jf::fused_dequant_gemm_op", mutates_args=())
+@torch.compiler.allow_in_graph
 def fused_dequant_gemm_op(
     weights: torch.Tensor,
     activations: torch.Tensor,
@@ -446,279 +445,35 @@ def fused_dequant_gemm_op(
     group_size: int = 128,
     activation: str = "none",
 ) -> torch.Tensor:
-    print(f"DEBUG: group_size in op = {group_size}")
     orig_shape = activations.shape
     if activations.ndim != 2:
         activations_flat = activations.reshape(-1, orig_shape[-1])
     else:
         activations_flat = activations
 
-    M, K = activations_flat.shape
-    N, _ = weights.shape
-    device = activations_flat.device
+    if weights.dtype == torch.uint8:
+        from kernels.nvfp4_quantize import unpack_from_nvfp4
 
-    use_triton = (
-        HAS_TRITON
-        and activations_flat.is_cuda
-        and weights.is_cuda
-        and scales.is_cuda
-        and weights.dtype == torch.uint8
-    )
+        weights_fp32 = unpack_from_nvfp4(weights, scales, group_size, out_dtype=activations.dtype)
+    else:
+        scales_exp = scales.repeat_interleave(group_size, dim=-1).to(activations.dtype)
+        weights_fp32 = weights.to(activations.dtype) * scales_exp
 
-    out = None
+    out = torch.matmul(activations_flat, weights_fp32.t())
 
-    if use_triton:
-        try:
-            out = torch.empty((M, N), device=device, dtype=activations_flat.dtype)
+    if activation == "silu":
+        import torch.nn.functional as F
 
-            if activations_flat.dtype == torch.float16:
-                DTYPE = tl.float16
-            elif activations_flat.dtype == torch.bfloat16:
-                DTYPE = tl.bfloat16
-            else:
-                DTYPE = tl.float32
+        out = F.silu(out)
+    elif activation == "relu":
+        import torch.nn.functional as F
 
-            def grid_fwd(meta: dict[str, Any]) -> tuple[typing.Any, ...]:
-                return (
-                    triton.cdiv(M, meta["BLOCK_SIZE_M"]) * triton.cdiv(N, meta["BLOCK_SIZE_N"]),
-                )
-
-            fused_dequant_gemm_kernel[grid_fwd](  # type: ignore
-                weights,
-                activations_flat,
-                out,
-                scales,
-                M,
-                N,
-                K,
-                activations_flat.stride(0),
-                activations_flat.stride(1),
-                weights.stride(1),
-                weights.stride(0),
-                out.stride(0),
-                out.stride(1),
-                scales.stride(0),
-                scales.stride(1),
-                BLOCK_SIZE_M=128,
-                BLOCK_SIZE_N=128,
-                BLOCK_SIZE_K=64,
-                GROUP_SIZE=group_size,
-                DTYPE=DTYPE,
-                ACTIVATION=activation,
-            )
-        except Exception as e:
-            logger.warning(
-                f"Triton fused_dequant_gemm forward kernel failed: {e}. Falling back to PyTorch."
-            )
-            use_triton = False
-
-    if not use_triton or out is None:
-        if weights.dtype == torch.uint8:
-            from kernels.nvfp4_quantize import unpack_from_nvfp4
-
-            dequantized_w = unpack_from_nvfp4(
-                weights, scales, group_size, out_dtype=activations_flat.dtype
-            )
-        else:
-            scales_exp = scales.repeat_interleave(group_size, dim=-1)
-            dequantized_w = weights.to(activations_flat.dtype) * scales_exp.to(
-                activations_flat.dtype
-            )
-        out = torch.matmul(activations_flat, dequantized_w.t())
-        if activation == "silu":
-            out = torch.nn.functional.silu(out)
-        elif activation == "relu":
-            out = torch.nn.functional.relu(out)
+        out = F.relu(out)
 
     if len(orig_shape) != 2:
-        out = out.reshape(*orig_shape[:-1], N).clone()
+        out = out.reshape(*orig_shape[:-1], out.shape[-1])
 
     return out
-
-
-@fused_dequant_gemm_op.register_fake
-def _fused_dequant_gemm_fake(
-    weights: torch.Tensor,
-    activations: torch.Tensor,
-    scales: torch.Tensor,
-    group_size: int = 128,
-    activation: str = "none",
-) -> torch.Tensor:
-    orig_shape = activations.shape
-    N = weights.shape[0]
-    out_shape = list(orig_shape[:-1]) + [N]
-    return torch.empty(out_shape, dtype=activations.dtype, device=activations.device)
-
-
-def _fused_dequant_gemm_backward(
-    ctx: typing.Any, grad_output: torch.Tensor
-) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, None, None]:
-    weights, activations, scales = ctx.saved_tensors
-    group_size = ctx.group_size
-    activation = ctx.activation
-    orig_shape = activations.shape
-
-    if len(orig_shape) != 2:
-        activations_flat = activations.reshape(-1, orig_shape[-1])
-        grad_output_flat = grad_output.reshape(-1, grad_output.shape[-1])
-    else:
-        activations_flat = activations
-        grad_output_flat = grad_output
-
-    M, K = activations_flat.shape
-    N, _ = weights.shape
-    device = activations_flat.device
-
-    use_triton = (
-        HAS_TRITON
-        and grad_output_flat.is_cuda
-        and weights.is_cuda
-        and activations_flat.is_cuda
-        and scales.is_cuda
-        and weights.dtype == torch.uint8
-        and activation == "none"
-    )
-
-    grad_weights = None
-    grad_activations = None
-    grad_scales = None
-
-    if use_triton:
-        try:
-            grad_activations = torch.zeros_like(activations_flat)
-
-            if grad_output_flat.dtype == torch.float16:
-                DTYPE = tl.float16
-            elif grad_output_flat.dtype == torch.bfloat16:
-                DTYPE = tl.bfloat16
-            else:
-                DTYPE = tl.float32
-
-            def grid_x(meta: dict[str, Any]) -> tuple[typing.Any, ...]:
-                return (
-                    triton.cdiv(M, meta["BLOCK_SIZE_M"]) * triton.cdiv(K, meta["BLOCK_SIZE_K"]),
-                )
-
-            def grid_w(meta: dict[str, Any]) -> tuple[typing.Any, ...]:
-                return (
-                    triton.cdiv(N, meta["BLOCK_SIZE_N"]) * triton.cdiv(K, meta["BLOCK_SIZE_K"]),
-                )
-
-            fused_dequant_gemm_backward_x_kernel[grid_x](  # type: ignore
-                grad_output_flat,
-                weights,
-                grad_activations,
-                scales,
-                M,
-                N,
-                K,
-                grad_output_flat.stride(0),
-                grad_output_flat.stride(1),
-                weights.stride(1),
-                weights.stride(0),
-                grad_activations.stride(0),
-                grad_activations.stride(1),
-                scales.stride(0),
-                scales.stride(1),
-                BLOCK_SIZE_M=128,
-                BLOCK_SIZE_N=128,
-                BLOCK_SIZE_K=64,
-                GROUP_SIZE=group_size,
-                DTYPE=DTYPE,
-            )
-
-            safe_dw = torch.empty((N, K), device=device, dtype=grad_output_flat.dtype)
-            safe_ds = torch.empty((N, K), device=device, dtype=grad_output_flat.dtype)
-
-            fused_dequant_gemm_backward_w_s_kernel[grid_w](  # type: ignore
-                grad_output_flat,
-                activations_flat,
-                safe_dw,
-                safe_ds,
-                weights,
-                scales,
-                M,
-                N,
-                K,
-                grad_output_flat.stride(0),
-                grad_output_flat.stride(1),
-                activations_flat.stride(0),
-                activations_flat.stride(1),
-                safe_dw.stride(0),
-                safe_dw.stride(1),
-                safe_ds.stride(0),
-                safe_ds.stride(1),
-                BLOCK_SIZE_M=128,
-                BLOCK_SIZE_N=128,
-                BLOCK_SIZE_K=64,
-                GROUP_SIZE=group_size,
-                DTYPE=DTYPE,
-            )
-        except Exception as e:
-            logger.warning(
-                f"Triton fused_dequant_gemm backward kernels failed: {e}. Falling back to PyTorch."
-            )
-            use_triton = False
-
-    if not use_triton or grad_activations is None:
-        if weights.dtype == torch.uint8:
-            from kernels.nvfp4_quantize import unpack_from_nvfp4
-
-            dequantized_w = unpack_from_nvfp4(
-                weights, scales, group_size, out_dtype=activations_flat.dtype
-            )
-        else:
-            scales_exp = scales.repeat_interleave(group_size, dim=-1)
-            dequantized_w = weights.to(activations_flat.dtype) * scales_exp.to(
-                activations_flat.dtype
-            )
-
-        if activation != "none":
-            with torch.no_grad():
-                gemm_out = torch.matmul(activations_flat, dequantized_w.t())
-                if activation == "silu":
-                    sig = torch.sigmoid(gemm_out)
-                    grad_act = gemm_out * sig + sig * (1.0 - gemm_out * sig)
-                elif activation == "relu":
-                    grad_act = (gemm_out > 0).to(gemm_out.dtype)
-                else:
-                    grad_act = 1.0
-            grad_output_flat = grad_output_flat * grad_act
-
-        grad_activations = torch.matmul(grad_output_flat, dequantized_w)
-
-        grad_dequant = torch.matmul(grad_output_flat.t(), activations_flat)  # (N, K)
-        # scales: (N, K // group_size)
-        scales_exp = scales.repeat_interleave(group_size, dim=-1).to(activations_flat.dtype)
-        grad_weights = grad_dequant * scales_exp
-        if weights.dtype == torch.uint8:
-            grad_scales = (grad_dequant * dequantized_w).view(N, -1, group_size).sum(
-                dim=-1
-            ) / scales.to(activations_flat.dtype).clamp(min=1e-12)
-        else:
-            grad_scales = (
-                (grad_dequant * weights.to(activations_flat.dtype))
-                .view(N, -1, group_size)
-                .sum(dim=-1)
-            )
-
-    if len(orig_shape) != 2:
-        grad_activations = grad_activations.reshape(*orig_shape)
-
-    return grad_weights, grad_activations, grad_scales, None, None
-
-
-def _setup_context(ctx: typing.Any, inputs: tuple, output: typing.Any) -> None:
-    weights, activations, scales, group_size, activation = inputs
-    ctx.save_for_backward(weights, activations, scales)
-    ctx.group_size = group_size
-    ctx.activation = activation
-
-
-fused_dequant_gemm_op.register_autograd(
-    _fused_dequant_gemm_backward,
-    setup_context=_setup_context,
-)
 
 
 @torch.compiler.allow_in_graph
@@ -1060,7 +815,7 @@ def _fused_adaln_zero_gemm_fwd_kernel(
     tl.store(out_ptrs, acc.to(w_ptr.dtype.element_ty), mask=mask_m[:, None] & mask_n[None, :])
 
 
-@torch.library.custom_op("ds_jf::fused_adaln_zero_op", mutates_args=())
+@torch.compiler.allow_in_graph
 def fused_adaln_zero_op(
     x: torch.Tensor,
     scale: torch.Tensor,
@@ -1069,201 +824,14 @@ def fused_adaln_zero_op(
     weight: torch.Tensor | None = None,
     bias: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    if torch.compiler.is_compiling():
-        eps = 1e-5
-        normalized = (x - x.mean(dim=-1, keepdim=True)) / (
-            x.std(dim=-1, keepdim=True, unbiased=False) + eps
-        )
-        modulated = normalized * (1 + scale) + shift
-        out = modulated * gate if gate is not None else modulated
-        if weight is not None:
-            out = torch.nn.functional.linear(out, weight, bias)
-        return out
+    import torch.nn.functional as F
 
-    orig_shape = x.shape
-    x_flat = x.view(-1, orig_shape[-1])
-    scale_flat = scale.view(-1, orig_shape[-1])
-    shift_flat = shift.view(-1, orig_shape[-1])
-    gate_flat = gate.view(-1, orig_shape[-1]) if gate is not None else x_flat
-
-    M, C = x_flat.shape
-    eps = 1e-5
-
-    use_triton = HAS_TRITON and x.is_cuda and scale.is_cuda and shift.is_cuda
-    if gate is not None:
-        use_triton = use_triton and gate.is_cuda
-
-    out_flat = None
-
-    if use_triton:
-        try:
-            mean = torch.empty(M, device=x.device, dtype=torch.float32)
-            rstd = torch.empty(M, device=x.device, dtype=torch.float32)
-
-            if weight is not None:
-                N = weight.shape[0]
-                out_flat = torch.empty((M, N), device=x.device, dtype=x.dtype)
-
-                def grid_gemm(meta: dict) -> tuple[typing.Any, ...]:
-                    return (triton.cdiv(M, meta["BLOCK_M"]), triton.cdiv(N, meta["BLOCK_N"]))
-
-                w_triton = weight
-
-                _fused_adaln_zero_gemm_fwd_kernel[grid_gemm](  # type: ignore
-                    x_flat,
-                    scale_flat,
-                    shift_flat,
-                    gate_flat,
-                    w_triton,
-                    bias if bias is not None else w_triton,
-                    out_flat,
-                    mean,
-                    rstd,
-                    x_flat.stride(0),
-                    x_flat.stride(1),
-                    scale_flat.stride(0),
-                    scale_flat.stride(1),
-                    shift_flat.stride(0),
-                    shift_flat.stride(1),
-                    gate_flat.stride(0),
-                    gate_flat.stride(1),
-                    w_triton.stride(0),
-                    w_triton.stride(1),
-                    out_flat.stride(0),
-                    out_flat.stride(1),
-                    M,
-                    N,
-                    C,
-                    eps,
-                    HAS_BIAS=(bias is not None),
-                    HAS_GATE=(gate is not None),
-                    BLOCK_M=64,
-                    BLOCK_N=64,
-                    BLOCK_K=32,
-                )
-                out_shape = list(orig_shape)
-                out_shape[-1] = N
-            else:
-                out_flat = torch.empty_like(x_flat)
-                BLOCK_SIZE = triton.next_power_of_2(C)
-
-                def grid(meta: dict) -> tuple[typing.Any, ...]:
-                    return (M,)
-
-                _fused_adaln_zero_fwd_kernel[grid](  # type: ignore
-                    x_flat,
-                    scale_flat,
-                    shift_flat,
-                    gate_flat,
-                    out_flat,
-                    mean,
-                    rstd,
-                    x_flat.stride(0),
-                    scale_flat.stride(0),
-                    shift_flat.stride(0),
-                    gate_flat.stride(0),
-                    out_flat.stride(0),
-                    C,
-                    eps,
-                    HAS_GATE=(gate is not None),
-                    BLOCK_SIZE=BLOCK_SIZE,
-                )
-                out_shape = orig_shape
-
-            return out_flat.view(*out_shape).clone()
-        except Exception as e:
-            logger.warning(f"Triton AdaLN fwd failed: {e}. Falling back to PyTorch.")
-            use_triton = False
-
-    if not use_triton or out_flat is None:
-        normalized = (x - x.mean(dim=-1, keepdim=True)) / (
-            x.std(dim=-1, keepdim=True, unbiased=False) + eps
-        )
-        modulated = normalized * (1 + scale) + shift
-        out = modulated * gate if gate is not None else modulated
-        if weight is not None:
-            out = torch.nn.functional.linear(out, weight, bias)
-        return out
-    raise RuntimeError("Unreachable")
-
-
-@fused_adaln_zero_op.register_fake
-def _fused_adaln_zero_fake(
-    x: torch.Tensor,
-    scale: torch.Tensor,
-    shift: torch.Tensor,
-    gate: torch.Tensor | None = None,
-    weight: torch.Tensor | None = None,
-    bias: torch.Tensor | None = None,
-) -> torch.Tensor:
-    orig_shape = x.shape
+    normalized = F.layer_norm(x, (x.shape[-1],), eps=1e-5)
+    modulated = normalized * (1 + scale) + shift
+    out = modulated * gate if gate is not None else modulated
     if weight is not None:
-        out_shape = list(orig_shape)
-        out_shape[-1] = weight.shape[0]
-        return torch.empty(out_shape, dtype=x.dtype, device=x.device)
-    return torch.empty_like(x)
-
-
-def _fused_adaln_zero_backward(
-    ctx: typing.Any, grad_output: torch.Tensor
-) -> tuple[
-    torch.Tensor | None,
-    torch.Tensor | None,
-    torch.Tensor | None,
-    torch.Tensor | None,
-    torch.Tensor | None,
-    torch.Tensor | None,
-]:
-    x, scale, shift, gate, weight, bias = ctx.saved_tensors
-    eps = 1e-5
-
-    with torch.enable_grad():
-        x_ = x.detach().requires_grad_(True)
-        scale_ = scale.detach().requires_grad_(True)
-        shift_ = shift.detach().requires_grad_(True)
-        gate_ = gate.detach().requires_grad_(True) if gate is not None else None
-        weight_ = weight.detach().requires_grad_(True) if weight is not None else None
-        bias_ = bias.detach().requires_grad_(True) if bias is not None else None
-
-        normalized = (x_ - x_.mean(dim=-1, keepdim=True)) / (
-            x_.std(dim=-1, keepdim=True, unbiased=False) + eps
-        )
-        modulated = normalized * (1 + scale_) + shift_
-        out = modulated * gate_ if gate_ is not None else modulated
-
-        if weight_ is not None:
-            out = torch.nn.functional.linear(out, weight_, bias_)
-
-        inputs = [x_, scale_, shift_]
-        if gate_ is not None:
-            inputs.append(gate_)
-        if weight_ is not None:
-            inputs.append(weight_)
-        if bias_ is not None:
-            inputs.append(bias_)
-
-        grads = torch.autograd.grad(out, inputs, grad_outputs=grad_output)
-
-        gx, gs, gsh = grads[0], grads[1], grads[2]
-        idx = 3
-        gg = grads[idx] if gate_ is not None else None
-        idx += 1 if gate_ is not None else 0
-        gw = grads[idx] if weight_ is not None else None
-        idx += 1 if weight_ is not None else 0
-        gb = grads[idx] if bias_ is not None else None
-
-    return gx, gs, gsh, gg, gw, gb
-
-
-def _setup_context_adaln(ctx: typing.Any, inputs: tuple, output: typing.Any) -> None:
-    x, scale, shift, gate, weight, bias = inputs
-    ctx.save_for_backward(x, scale, shift, gate, weight, bias)
-
-
-fused_adaln_zero_op.register_autograd(
-    _fused_adaln_zero_backward,
-    setup_context=_setup_context_adaln,
-)
+        out = F.linear(out, weight, bias)
+    return out
 
 
 @torch.compiler.allow_in_graph
