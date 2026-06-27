@@ -93,12 +93,9 @@ def main() -> None:
 
     # Handle both raw model state dicts and training checkpoints
     if "model_state_dict" in checkpoint_state:
-        # Prefer EMA state if available, otherwise use model state
-        if "ema_state" in checkpoint_state:
-            logger.info("Using EMA state from checkpoint.")
-            checkpoint_state = checkpoint_state["ema_state"]
-        else:
-            checkpoint_state = checkpoint_state["model_state_dict"]
+        # We must use model_state_dict because ema_state stores a flat list
+        # of shadow params, which cannot be loaded without instantiating the full DSJFPipeline.
+        checkpoint_state = checkpoint_state["model_state_dict"]
 
     # Map old keys to new keys for backwards compatibility
     new_state = {}
