@@ -102,24 +102,12 @@ class DSJFPipeline(nn.Module):
 
         if self.compile_backbone:
             # Enforce SRAM Residency via Operator Fusion
-            # Using mode="default" instead of "max-autotune" to prevent massive VRAM spikes
-            # from parallel Triton benchmarking subprocesses on consumer GPUs.
-            for i in range(len(self.backbone.backbone.blocks)):
-                self.backbone.backbone.blocks[i] = typing.cast(
-                    nn.Module,
-                    torch.compile(
-                        self.backbone.backbone.blocks[i], mode=compile_mode, dynamic=compile_dynamic
-                    ),
-                )
-            if hasattr(self.backbone.backbone, "global_attn"):
-                self.backbone.backbone.global_attn = typing.cast(
-                    Any,
-                    torch.compile(
-                        self.backbone.backbone.global_attn,
-                        mode=compile_mode,
-                        dynamic=compile_dynamic,
-                    ),
-                )
+            # Compile the whole backbone instead of individual blocks to allow Dynamo
+            # to trace through checkpoint() calls safely.
+            self.backbone.backbone = typing.cast(
+                nn.Module,
+                torch.compile(self.backbone.backbone, mode=compile_mode, dynamic=compile_dynamic),
+            )
 
     @classmethod
     def from_config(
