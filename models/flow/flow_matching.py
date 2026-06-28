@@ -83,13 +83,17 @@ class ContinuousFlowMatching(nn.Module):
                 x0 = x0[pi]
 
         # Sample random times t
+        # NOTE: Do NOT reuse the seeded generator for t-sampling.
+        # In overfit mode (seed != None), x0 must be fixed (same noise every step)
+        # but t must vary randomly so the model learns the velocity field
+        # across the full [0, 1] trajectory, not just at one frozen timestep.
         if self.time_sampling == "logit-normal":
             # Logit-Normal sampling (m=0, std=1.0) to focus on mid-timesteps
-            randn_t = torch.randn(batch_size, device=x1.device, dtype=x1.dtype, generator=generator)
+            randn_t = torch.randn(batch_size, device=x1.device, dtype=x1.dtype)
             t = torch.sigmoid(randn_t)
         else:
             # Uniform sampling
-            t = torch.rand(batch_size, device=x1.device, dtype=x1.dtype, generator=generator)
+            t = torch.rand(batch_size, device=x1.device, dtype=x1.dtype)
 
         # Warp t for broadcasting to match x1 dimensions
         t_broadcast = t.view(batch_size, *([1] * (x1.ndim - 1)))

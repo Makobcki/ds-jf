@@ -300,21 +300,169 @@ def main() -> None:
                 pipe_dtype = next(pipeline.parameters()).dtype
                 cond = overfit_batch["text_embeddings"].to(device, dtype=pipe_dtype)
                 latents = overfit_batch["latents"].to(device, dtype=pipe_dtype)
-
-                # Use the actual latent size from the batch to match training resolution
                 b, c, h, w = latents.shape
-                # Do NOT use EMA weights for overfit validation!
-                # With decay=0.9999, EMA is 85-95% random noise after only 500-1500 steps.
 
-                # IMPORTANT: overfit training uses seed=42 for noise to perfectly memorize one trajectory.
-                # We MUST use the same seed to generate the exact same image.
-                gen = torch.Generator(device=device).manual_seed(42)
-                generated_images = pipeline.generate(
-                    cond, num_steps=16, latent_size=h, generator=gen
+                # === DIAGNOSTIC BLOCK: Phase 1 Root Cause Investigation ===
+                logger.info("=== DIAGNOSTIC: Component boundary tracing ===")
+                logger.info(
+                    "Latents (x1): shape=%s, dtype=%s, min=%.4f, max=%.4f, mean=%.4f",
+                    latents.shape,
+                    latents.dtype,
+                    latents.min().item(),
+                    latents.max().item(),
+                    latents.mean().item(),
                 )
+                logger.info(
+                    "Cond: shape=%s, dtype=%s, has_nan=%s",
+                    cond.shape,
+                    cond.dtype,
+                    torch.isnan(cond).any().item(),
+                )
+
+                # Step 1: Recreate TRAINING noise (seed=42) — exactly as cfm.compute_loss does
+                train_gen = torch.Generator(device=latents.device)
+                train_gen.manual_seed(42)
+                x0_train = torch.randn(
+                    latents.shape,
+                    device=latents.device,
+                    dtype=latents.dtype,
+                    generator=train_gen,
+                )
+
+                # Step 2: Recreate GENERATION noise (seed=42) — exactly as pipeline.generate does
+                gen_gen = torch.Generator(device=device)
+                gen_gen.manual_seed(42)
+                backbone_param = next(pipeline.backbone.parameters(), None)
+                gen_dtype = backbone_param.dtype if backbone_param is not None else torch.float32
+                x0_gen = torch.randn(
+                    b,
+                    pipeline.latent_channels,
+                    h,
+                    h,
+                    device=device,
+                    dtype=gen_dtype,
+                    generator=gen_gen,
+                )
+
+                # Step 3: Compare noises
+                logger.info(
+                    "x0_train: shape=%s, dtype=%s, mean=%.6f, std=%.6f",
+                    x0_train.shape,
+                    x0_train.dtype,
+                    x0_train.mean().item(),
+                    x0_train.std().item(),
+                )
+                logger.info(
+                    "x0_gen:   shape=%s, dtype=%s, mean=%.6f, std=%.6f",
+                    x0_gen.shape,
+                    x0_gen.dtype,
+                    x0_gen.mean().item(),
+                    x0_gen.std().item(),
+                )
+                noise_match = torch.allclose(x0_train, x0_gen, atol=1e-6)
+                noise_diff = (x0_train - x0_gen).abs().max().item()
+                logger.info("Noise match: %s (max_diff=%.8f)", noise_match, noise_diff)
+
+                # Step 4: Test model forward pass at t=0.5
+                x1 = latents
+                x0 = x0_train
+                t_test = torch.tensor([0.5], device=device, dtype=pipe_dtype)
+                xt_test = 0.5 * x1 + 0.5 * x0
+                ut_test = x1 - x0  # ground truth velocity
+
+                vt_out = pipeline.backbone(xt_test, t_test, cond)
+                vt_pred = vt_out[0] if isinstance(vt_out, tuple) else vt_out
+
+                fwd_mse = torch.nn.functional.mse_loss(vt_pred, ut_test).item()
+                logger.info(
+                    "Forward pass at t=0.5: vt_pred shape=%s, dtype=%s, has_nan=%s",
+                    vt_pred.shape,
+                    vt_pred.dtype,
+                    torch.isnan(vt_pred).any().item(),
+                )
+                logger.info(
+                    "vt_pred stats: min=%.4f, max=%.4f, mean=%.4f, std=%.4f",
+                    vt_pred.min().item(),
+                    vt_pred.max().item(),
+                    vt_pred.mean().item(),
+                    vt_pred.std().item(),
+                )
+                logger.info(
+                    "ut_test stats: min=%.4f, max=%.4f, mean=%.4f, std=%.4f",
+                    ut_test.min().item(),
+                    ut_test.max().item(),
+                    ut_test.mean().item(),
+                    ut_test.std().item(),
+                )
+                logger.info("Forward pass MSE(vt, ut) at t=0.5: %.6f", fwd_mse)
+
+                # Step 5: Manual Euler ODE integration (bypass pipeline.generate entirely)
+                logger.info("=== Manual Euler ODE (16 steps) ===")
+                zt = x0_train.clone()
+                num_steps = 16
+                dt = 1.0 / num_steps
+                for step_i in range(num_steps):
+                    t_val = step_i * dt
+                    t_tensor = torch.tensor([t_val], device=device, dtype=pipe_dtype)
+                    v_out = pipeline.backbone(zt, t_tensor, cond)
+                    if isinstance(v_out, tuple):
+                        v_out = v_out[0]
+                    zt = zt + dt * v_out
+                    if step_i % 4 == 0 or step_i == num_steps - 1:
+                        logger.info(
+                            "  ODE step %d (t=%.3f): zt mean=%.4f, std=%.4f, has_nan=%s",
+                            step_i,
+                            t_val,
+                            zt.mean().item(),
+                            zt.std().item(),
+                            torch.isnan(zt).any().item(),
+                        )
+
+                # Compare manual z_final to training latents
+                manual_mse = torch.nn.functional.mse_loss(zt, x1).item()
+                logger.info("Manual ODE result vs training latents MSE: %.6f", manual_mse)
+
+                # Step 6: Decode both and compare
+                manual_images = pipeline.decode(zt)
                 original_images = pipeline.decode(latents)
+                logger.info(
+                    "Manual decoded: min=%.4f, max=%.4f, mean=%.4f, has_nan=%s",
+                    manual_images.min().item(),
+                    manual_images.max().item(),
+                    manual_images.mean().item(),
+                    torch.isnan(manual_images).any().item(),
+                )
+                logger.info(
+                    "Original decoded: min=%.4f, max=%.4f, mean=%.4f, has_nan=%s",
+                    original_images.min().item(),
+                    original_images.max().item(),
+                    original_images.mean().item(),
+                    torch.isnan(original_images).any().item(),
+                )
+
+                # Step 7: Also run pipeline.generate for comparison
+                gen_seed = torch.Generator(device=device).manual_seed(42)
+                generated_images = pipeline.generate(
+                    cond, num_steps=16, latent_size=h, generator=gen_seed
+                )
+                logger.info(
+                    "pipeline.generate decoded: min=%.4f, max=%.4f, mean=%.4f, has_nan=%s",
+                    generated_images.min().item(),
+                    generated_images.max().item(),
+                    generated_images.mean().item(),
+                    torch.isnan(generated_images).any().item(),
+                )
+                # === END DIAGNOSTIC BLOCK ===
 
                 os.makedirs("overfit_output", exist_ok=True)
+                # Save manual ODE result (bypasses pipeline.generate)
+                vutils.save_image(
+                    manual_images,
+                    "overfit_output/generated_manual.png",
+                    normalize=True,
+                    value_range=(-1, 1),
+                )
+                # Save pipeline.generate result
                 vutils.save_image(
                     generated_images,
                     "overfit_output/generated.png",
