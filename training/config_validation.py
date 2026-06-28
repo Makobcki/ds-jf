@@ -160,6 +160,15 @@ def validate_training_config(cfg: dict[str, Any]) -> None:
         if not isinstance(training[field], int) or training[field] <= 0:
             raise ValidationError(f"'training.{field}' must be a positive integer.")
 
+    if training["batch_size"] == 3:
+        import warnings
+
+        warnings.warn(
+            "Batch size of 3 is not optimal for Tensor Cores. Expected a multiple of 4 or 8.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     if "num_workers" in training and (
         not isinstance(training["num_workers"], int) or training["num_workers"] < 0
     ):
