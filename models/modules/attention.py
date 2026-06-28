@@ -122,8 +122,8 @@ class CrossAttention(nn.Module):
         kv = self.kv_proj(context).view(batch_size, ctx_len, 2, h, self.head_dim)
 
         k, v = kv.unbind(dim=2)
-        k = k.transpose(1, 2)
-        v = v.transpose(1, 2)
+        k = k.transpose(1, 2).contiguous()
+        v = v.transpose(1, 2).contiguous()
 
         dropout_p = self.dropout if self.training else 0.0
 
@@ -387,25 +387,35 @@ class SparseGlobalAttention(nn.Module):
         k_proj = self.pool(k_trans)
         v_proj = self.pool(v_trans)
 
-        # Reshape back to (B, h, K, d)
-        k_proj = k_proj.view(batch_size, h, self.head_dim, self.proj_seq_len).permute(0, 1, 3, 2)
-        v_proj = v_proj.view(batch_size, h, self.head_dim, self.proj_seq_len).permute(0, 1, 3, 2)
+        # Reshape back to (B, h, K, d) and make contiguous for Tensor Cores
+        k_proj = (
+            k_proj.view(batch_size, h, self.head_dim, self.proj_seq_len)
+            .permute(0, 1, 3, 2)
+            .contiguous()
+        )
+        v_proj = (
+            v_proj.view(batch_size, h, self.head_dim, self.proj_seq_len)
+            .permute(0, 1, 3, 2)
+            .contiguous()
+        )
 
-        # Compute attention scores: Q @ K_proj^T
-        # (B, h, N, d) @ (B, h, d, K) -> (B, h, N, K)
-        scores = torch.matmul(q, k_proj.transpose(-1, -2)) * self.scale
-
+        # Compute attention using optimized SDPA backend (handles masking and softmax natively)
+        # This prevents the slow unfused `where` and `isneginf` kernels.
+        # SDPA boolean mask expects True for KEEP and False for DROP, matching our mask == 1 semantics.
         if mask is not None:
-            scores = scores.masked_fill(mask == 0, float("-inf"))
+            mask = mask.bool()
 
-        attn = torch.softmax(scores, dim=-1)
-
-        # Compute output: attn @ V_proj
-        # (B, h, N, K) @ (B, h, K, d) -> (B, h, N, d)
-        out = torch.matmul(attn, v_proj)
+        out = F.scaled_dot_product_attention(
+            q,
+            k_proj,
+            v_proj,
+            attn_mask=mask,
+            dropout_p=0.0,
+            is_causal=False,
+        )
 
         # Reshape and project out
-        out = out.permute(0, 2, 1, 3).reshape(batch_size, seq_len, self.inner_dim)
+        out = out.transpose(1, 2).reshape(batch_size, seq_len, self.inner_dim)
         return self.out_proj(out)
 
 
