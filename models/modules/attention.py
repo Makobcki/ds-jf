@@ -118,7 +118,7 @@ class CrossAttention(nn.Module):
         h = self.num_heads
 
         # Project Q from image, KV from text
-        q = self.q_proj(x).view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        q = self.q_proj(x).view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
         kv = self.kv_proj(context).view(batch_size, ctx_len, 2, h, self.head_dim)
 
         k, v = kv.unbind(dim=2)
@@ -227,9 +227,9 @@ class FlashDenseAttention(nn.Module):
         qkv = x if pre_projected else self.in_proj(x)
 
         q, k, v = qkv.chunk(3, dim=-1)
-        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
 
         dropout_p = self.dropout if self.training else 0.0
 
@@ -374,11 +374,11 @@ class SparseGlobalAttention(nn.Module):
         v = self.v_proj(x)  # (B, N, h * d)
 
         # Reshape Q: (B, h, N, d)
-        q = q.view(batch_size, seq_len, h, self.head_dim).permute(0, 2, 1, 3)
+        q = q.view(batch_size, seq_len, h, self.head_dim).permute(0, 2, 1, 3).contiguous()
 
         # Transpose K, V for sequence projection: (B, h, d, N)
-        k_trans = k.view(batch_size, seq_len, h, self.head_dim).permute(0, 2, 3, 1)
-        v_trans = v.view(batch_size, seq_len, h, self.head_dim).permute(0, 2, 3, 1)
+        k_trans = k.view(batch_size, seq_len, h, self.head_dim).permute(0, 2, 3, 1).contiguous()
+        v_trans = v.view(batch_size, seq_len, h, self.head_dim).permute(0, 2, 3, 1).contiguous()
 
         # Apply AdaptiveAvgPool1d which expects 3D inputs: (batch_size * h, d, N)
         k_trans = k_trans.reshape(batch_size * h, self.head_dim, seq_len)
@@ -402,8 +402,11 @@ class SparseGlobalAttention(nn.Module):
         # Compute attention using optimized SDPA backend (handles masking and softmax natively)
         # This prevents the slow unfused `where` and `isneginf` kernels.
         # SDPA boolean mask expects True for KEEP and False for DROP, matching our mask == 1 semantics.
-        if mask is not None:
-            mask = mask.bool()
+        if mask is not None and mask.dtype == torch.bool:
+            # Avoid boolean mask fallback in PyTorch
+            attn_mask = torch.zeros_like(mask, dtype=q.dtype)
+            attn_mask.masked_fill_(~mask, float("-inf"))
+            mask = attn_mask
 
         out = F.scaled_dot_product_attention(
             q,

@@ -405,46 +405,54 @@ class Jamba2DBlock(nn.Module):
 
             attn_mask = None
             if self.shift_size > 0:
-                img_mask = torch.zeros((1, h_padded, w_padded, 1), device=x_in.device)
-                h_slices = (
-                    slice(0, -self.block_size),
-                    slice(-self.block_size, -self.shift_size),
-                    slice(-self.shift_size, None),
-                )
-                w_slices = (
-                    slice(0, -self.block_size),
-                    slice(-self.block_size, -self.shift_size),
-                    slice(-self.shift_size, None),
-                )
-                cnt = 0
-                for h_s in h_slices:
-                    for w_s in w_slices:
-                        img_mask[:, h_s, w_s, :] = cnt
-                        cnt += 1
-                img_mask = torch.roll(
-                    img_mask, shifts=(-self.shift_size, -self.shift_size), dims=(1, 2)
-                )
-                mask_windows = (
-                    img_mask.view(
-                        1,
-                        h_padded // self.block_size,
-                        self.block_size,
-                        w_padded // self.block_size,
-                        self.block_size,
-                        1,
+                mask_key = (h_padded, w_padded, x_in.shape[0], x_in.dtype, x_in.device)
+                if mask_key in self._attn_masks:
+                    attn_mask = self._attn_masks[mask_key]
+                else:
+                    img_mask = torch.zeros((1, h_padded, w_padded, 1), device=x_in.device)
+                    h_slices = (
+                        slice(0, -self.block_size),
+                        slice(-self.block_size, -self.shift_size),
+                        slice(-self.shift_size, None),
                     )
-                    .permute(0, 1, 3, 2, 4, 5)
-                    .contiguous()
-                    .view(-1, self.block_size * self.block_size)
-                )
-                diff = mask_windows.unsqueeze(1) - mask_windows.unsqueeze(2)
-                mask = (
-                    diff.masked_fill(diff != 0, float("-inf"))
-                    .masked_fill(diff == 0, 0.0)
-                    .to(dtype=x_in.dtype)
-                )
-                attn_mask = mask.unsqueeze(1).repeat(x_in.shape[0], 1, 1, 1)
-                attn_mask = attn_mask.expand(-1, self.local_attn.num_heads, -1, -1).contiguous()
+                    w_slices = (
+                        slice(0, -self.block_size),
+                        slice(-self.block_size, -self.shift_size),
+                        slice(-self.shift_size, None),
+                    )
+                    cnt = 0
+                    for h_s in h_slices:
+                        for w_s in w_slices:
+                            img_mask[:, h_s, w_s, :] = cnt
+                            cnt += 1
+                    img_mask = torch.roll(
+                        img_mask, shifts=(-self.shift_size, -self.shift_size), dims=(1, 2)
+                    )
+                    mask_windows = (
+                        img_mask.view(
+                            1,
+                            h_padded // self.block_size,
+                            self.block_size,
+                            w_padded // self.block_size,
+                            self.block_size,
+                            1,
+                        )
+                        .permute(0, 1, 3, 2, 4, 5)
+                        .contiguous()
+                        .view(-1, self.block_size * self.block_size)
+                    )
+                    diff = mask_windows.unsqueeze(1) - mask_windows.unsqueeze(2)
+                    mask = (
+                        diff.masked_fill(diff != 0, float("-inf"))
+                        .masked_fill(diff == 0, 0.0)
+                        .to(dtype=x_in.dtype)
+                    )
+                    attn_mask = mask.unsqueeze(1).repeat(x_in.shape[0], 1, 1, 1)
+                    attn_mask = attn_mask.expand(-1, self.local_attn.num_heads, -1, -1).contiguous()
+                    self._attn_masks[mask_key] = attn_mask
+                    if len(self._attn_masks) > 16:
+                        # Prevent memory leak for dynamic shapes
+                        self._attn_masks.pop(next(iter(self._attn_masks)))
 
             blocks_attn = self.local_attn(
                 blocks,
