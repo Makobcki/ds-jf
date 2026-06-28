@@ -26,8 +26,8 @@ training:
     path_type: "linear"  # Straight-line ODE trajectory
 
   overfitting:
-    steps: 1500
-    lr: 1.0e-3
+    steps: 4000
+    lr: 5.0e-4
 
   ema:
     decay: 0.9999
