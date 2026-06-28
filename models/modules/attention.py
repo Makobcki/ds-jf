@@ -127,9 +127,9 @@ class CrossAttention(nn.Module):
 
         dropout_p = self.dropout if self.training else 0.0
 
-        with torch.backends.cuda.sdp_kernel(
-            enable_flash=True, enable_math=False, enable_mem_efficient=True
-        ):
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+
+        with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
             out = F.scaled_dot_product_attention(
                 q,
                 k,
@@ -302,9 +302,9 @@ class FlashDenseAttention(nn.Module):
                 k, v = kv_cache.update(k, v)
 
             # SDPA auto-dispatches to FlashAttention-2/3 on CUDA, mem-efficient, or math backend
-            with torch.backends.cuda.sdp_kernel(
-                enable_flash=True, enable_math=False, enable_mem_efficient=True
-            ):
+            from torch.nn.attention import SDPBackend, sdpa_kernel
+
+            with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
                 out = F.scaled_dot_product_attention(
                     q,
                     k,
@@ -407,9 +407,9 @@ class SparseGlobalAttention(nn.Module):
 
         # We ignore the `mask` argument to ensure FlashAttention is selected unconditionally,
         # since padding masks are not critical for global context pooling here and break broadcasting.
-        with torch.backends.cuda.sdp_kernel(
-            enable_flash=True, enable_math=False, enable_mem_efficient=True
-        ):
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+
+        with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
             out = F.scaled_dot_product_attention(
                 q,
                 k_proj,
@@ -488,9 +488,9 @@ class RingAttention(nn.Module):
             q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
             k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
             v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
-            with torch.backends.cuda.sdp_kernel(
-                enable_flash=True, enable_math=False, enable_mem_efficient=True
-            ):
+            from torch.nn.attention import SDPBackend, sdpa_kernel
+
+            with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
                 out = F.scaled_dot_product_attention(
                     q,
                     k,

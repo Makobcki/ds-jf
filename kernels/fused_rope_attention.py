@@ -31,9 +31,9 @@ def fused_rope_attention_fallback(
     q_rope = apply_rotary_emb(q, freqs_cos, freqs_sin)
     k_rope = apply_rotary_emb(k, freqs_cos, freqs_sin)
 
-    with torch.backends.cuda.sdp_kernel(
-        enable_flash=True, enable_math=False, enable_mem_efficient=True
-    ):
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
         return F.scaled_dot_product_attention(
             q_rope,
             k_rope,
@@ -80,9 +80,9 @@ def _fused_rope_attention_backward(
         q_rope = apply_rotary_emb(q_, freqs_cos, freqs_sin)
         k_rope = apply_rotary_emb(k_, freqs_cos, freqs_sin)
 
-        with torch.backends.cuda.sdp_kernel(
-            enable_flash=True, enable_math=False, enable_mem_efficient=True
-        ):
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+
+        with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
             out = torch.nn.functional.scaled_dot_product_attention(
                 q_rope,
                 k_rope,
