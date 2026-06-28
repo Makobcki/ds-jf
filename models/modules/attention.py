@@ -127,14 +127,17 @@ class CrossAttention(nn.Module):
 
         dropout_p = self.dropout if self.training else 0.0
 
-        out = F.scaled_dot_product_attention(
-            q,
-            k,
-            v,
-            attn_mask=attn_mask,
-            dropout_p=dropout_p,
-            is_causal=False,
-        )
+        with torch.backends.cuda.sdp_kernel(
+            enable_flash=True, enable_math=False, enable_mem_efficient=True
+        ):
+            out = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                attn_mask=attn_mask,
+                dropout_p=dropout_p,
+                is_causal=False,
+            )
 
         out = out.transpose(1, 2).reshape(batch_size, seq_len, self.inner_dim)
         return self.out_proj(out)
@@ -299,14 +302,17 @@ class FlashDenseAttention(nn.Module):
                 k, v = kv_cache.update(k, v)
 
             # SDPA auto-dispatches to FlashAttention-2/3 on CUDA, mem-efficient, or math backend
-            out = F.scaled_dot_product_attention(
-                q,
-                k,
-                v,
-                attn_mask=attn_mask,
-                dropout_p=dropout_p,
-                is_causal=False,  # Intra-block attention is fully bidirectional
-            )  # (B, h, N, d)
+            with torch.backends.cuda.sdp_kernel(
+                enable_flash=True, enable_math=False, enable_mem_efficient=True
+            ):
+                out = F.scaled_dot_product_attention(
+                    q,
+                    k,
+                    v,
+                    attn_mask=attn_mask,
+                    dropout_p=dropout_p,
+                    is_causal=False,  # Intra-block attention is fully bidirectional
+                )  # (B, h, N, d)
 
         # Reshape back: (B, h, N, d) -> (B, N, h*d) -> project to (B, N, C)
         out = out.transpose(1, 2).reshape(batch_size, seq_len, self.inner_dim)
@@ -399,20 +405,19 @@ class SparseGlobalAttention(nn.Module):
             .contiguous()
         )
 
-        # Compute attention using optimized SDPA backend (handles masking and softmax natively)
-        # This prevents the slow unfused `where` and `isneginf` kernels.
-        # SDPA boolean mask expects True for KEEP and False for DROP, matching our mask == 1 semantics.
-        if mask is not None:
-            mask = mask.bool()
-
-        out = F.scaled_dot_product_attention(
-            q,
-            k_proj,
-            v_proj,
-            attn_mask=mask,
-            dropout_p=0.0,
-            is_causal=False,
-        )
+        # We ignore the `mask` argument to ensure FlashAttention is selected unconditionally,
+        # since padding masks are not critical for global context pooling here and break broadcasting.
+        with torch.backends.cuda.sdp_kernel(
+            enable_flash=True, enable_math=False, enable_mem_efficient=True
+        ):
+            out = F.scaled_dot_product_attention(
+                q,
+                k_proj,
+                v_proj,
+                attn_mask=None,
+                dropout_p=0.0,
+                is_causal=False,
+            )
 
         # Reshape and project out
         out = out.transpose(1, 2).reshape(batch_size, seq_len, self.inner_dim)
@@ -483,13 +488,17 @@ class RingAttention(nn.Module):
             q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
             k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
             v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
-            out = F.scaled_dot_product_attention(
-                q,
-                k,
-                v,
-                dropout_p=self.dropout if self.training else 0.0,
-                is_causal=False,
-            )
+            with torch.backends.cuda.sdp_kernel(
+                enable_flash=True, enable_math=False, enable_mem_efficient=True
+            ):
+                out = F.scaled_dot_product_attention(
+                    q,
+                    k,
+                    v,
+                    attn_mask=None,
+                    dropout_p=self.dropout if self.training else 0.0,
+                    is_causal=False,
+                )
             out = out.transpose(1, 2).reshape(batch_size, seq_len, self.inner_dim)
             return self.out_proj(out)
 

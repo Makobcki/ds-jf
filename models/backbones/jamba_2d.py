@@ -442,11 +442,7 @@ class Jamba2DBlock(nn.Module):
                         .view(-1, self.block_size * self.block_size)
                     )
                     diff = mask_windows.unsqueeze(1) - mask_windows.unsqueeze(2)
-                    mask = (
-                        diff.masked_fill(diff != 0, float("-inf"))
-                        .masked_fill(diff == 0, 0.0)
-                        .to(dtype=x_in.dtype)
-                    )
+                    mask = diff == 0
                     attn_mask = mask.unsqueeze(1).repeat(x_in.shape[0], 1, 1, 1)
                     attn_mask = attn_mask.expand(-1, self.local_attn.num_heads, -1, -1).contiguous()
                     self._attn_masks[mask_key] = attn_mask
