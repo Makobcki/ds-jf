@@ -51,8 +51,8 @@ def main() -> None:
     k = torch.randn((Z, H, N_CTX, HEAD_DIM), dtype=torch.float16, device=device)
     v = torch.randn((Z, H, N_CTX, HEAD_DIM), dtype=torch.float16, device=device)
 
-    freqs_cos = torch.randn((Z, 1, N_CTX, HEAD_DIM), dtype=torch.float16, device=device)
-    freqs_sin = torch.randn((Z, 1, N_CTX, HEAD_DIM), dtype=torch.float16, device=device)
+    freqs_cos = torch.randn((Z, N_CTX, HEAD_DIM), dtype=torch.float16, device=device)
+    freqs_sin = torch.randn((Z, N_CTX, HEAD_DIM), dtype=torch.float16, device=device)
 
     # Warmup
     for _ in range(5):
