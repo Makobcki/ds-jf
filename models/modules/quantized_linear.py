@@ -153,6 +153,21 @@ class QuantizedLinear(nn.Module):
         self.weight_packed.copy_(packed)
         self.scales.copy_(scales)
 
+    def train(self, mode: bool = True) -> QuantizedLinear:
+        """Pack weights when switching to eval mode."""
+        super().train(mode)
+        if not mode and getattr(self, "use_nvfp4", False):
+            self._pack_weights()
+        return self
+
+    def _save_to_state_dict(
+        self, destination: dict[str, typing.Any], prefix: str, keep_vars: bool
+    ) -> None:
+        """Ensures weights are packed before saving to a checkpoint."""
+        if getattr(self, "use_nvfp4", False):
+            self._pack_weights()
+        super()._save_to_state_dict(destination, prefix, keep_vars)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass with dynamic FP8 quantization.
 
