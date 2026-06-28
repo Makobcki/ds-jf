@@ -41,7 +41,7 @@ def fused_rope_attention_fallback(
             attn_mask=attn_mask,
             dropout_p=dropout_p,
             is_causal=is_causal,
-        ).contiguous()
+        )
 
 
 @torch.library.custom_op("ds_jf::fused_rope_attention_op", mutates_args=())
@@ -63,7 +63,7 @@ def _fused_rope_attention_fake(
     freqs_cos: torch.Tensor,
     freqs_sin: torch.Tensor,
 ) -> torch.Tensor:
-    return torch.empty(q.shape, dtype=q.dtype, device=q.device)
+    return torch.empty_like(q)
 
 
 def _fused_rope_attention_backward(

@@ -665,7 +665,11 @@ class Jamba2DBackbone(nn.Module):
                 continue
 
             # Disable checkpointing if kv_cache is used to prevent state mutation during recomputation
-            if self.training and getattr(self, "use_checkpoint", True) and layer_cache is None:
+            if (
+                self.training
+                and getattr(self, "gradient_checkpointing", False)
+                and layer_cache is None
+            ):
                 from torch.utils.checkpoint import checkpoint
 
                 use_mxfp8 = getattr(self, "activation_precision", "BF16") in (
@@ -685,7 +689,7 @@ class Jamba2DBackbone(nn.Module):
                         w,
                         None,
                         None,
-                        use_reentrant=False,
+                        use_reentrant=True,
                     )
                     if r_loss is not None:
                         router_losses.append(r_loss)

@@ -22,6 +22,14 @@ torch.backends.cudnn.benchmark = False
 if "PYTORCH_CUDA_ALLOC_CONF" not in os.environ:
     os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"  # noqa: E402
 
+    # Disable TorchDynamo LRU cache reordering to fix CheckpointError during recomputation
+    try:
+        import torch._C._dynamo.eval_frame
+
+        torch._C._dynamo.eval_frame._set_lru_cache(False)
+    except (ImportError, AttributeError):
+        pass
+
 logger = setup_logger("cli")
 
 should_stop = False
