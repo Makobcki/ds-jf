@@ -188,8 +188,7 @@ class BaseFlowTrainer:
 
         x = images_or_latents.to(self.device, dtype=model_dtype, non_blocking=True)
         cond = batch["text_embeddings"].to(self.device, dtype=model_dtype, non_blocking=True)
-        seed = 42 if getattr(self, "is_overfit", False) else None
-        return self.pipeline.compute_loss(x, cond, seed=seed)
+        return self.pipeline.compute_loss(x, cond, seed=None)
 
     def train_epoch(self, epoch: int = 0) -> float:
         """Trains the model for one epoch.

@@ -54,10 +54,10 @@ def test_euler_vs_heun_inversion_error(steps: int) -> None:
     )
 
 
-@pytest.mark.parametrize("sigma_min", [1e-6, 1e-4, 1e-2, 0.1, 0.5])
-def test_flow_matching_loss_sigma(sigma_min: float) -> None:
-    """Tests CFM loss calculation stability over a range of sigma_min parameters."""
-    cfm = ContinuousFlowMatching(sigma_min=sigma_min)
+@pytest.mark.parametrize("time_sampling", ["uniform", "logit-normal"])
+def test_flow_matching_loss_sigma(time_sampling: str) -> None:
+    """Tests CFM loss calculation stability over time sampling methods."""
+    cfm = ContinuousFlowMatching(time_sampling=time_sampling)
     model = LinearVelocityModel(scale=0.5)
 
     x1 = torch.randn(2, 4, 16, 16)
