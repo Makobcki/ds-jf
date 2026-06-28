@@ -31,14 +31,17 @@ def fused_rope_attention_fallback(
     q_rope = apply_rotary_emb(q, freqs_cos, freqs_sin)
     k_rope = apply_rotary_emb(k, freqs_cos, freqs_sin)
 
-    return F.scaled_dot_product_attention(
-        q_rope,
-        k_rope,
-        v,
-        attn_mask=attn_mask,
-        dropout_p=dropout_p,
-        is_causal=is_causal,
-    )
+    with torch.backends.cuda.sdp_kernel(
+        enable_flash=True, enable_math=False, enable_mem_efficient=True
+    ):
+        return F.scaled_dot_product_attention(
+            q_rope,
+            k_rope,
+            v,
+            attn_mask=attn_mask,
+            dropout_p=dropout_p,
+            is_causal=is_causal,
+        )
 
 
 @torch.library.custom_op("ds_jf::fused_rope_attention_op", mutates_args=())
@@ -77,13 +80,16 @@ def _fused_rope_attention_backward(
         q_rope = apply_rotary_emb(q_, freqs_cos, freqs_sin)
         k_rope = apply_rotary_emb(k_, freqs_cos, freqs_sin)
 
-        out = torch.nn.functional.scaled_dot_product_attention(
-            q_rope,
-            k_rope,
-            v_,
-            dropout_p=0.0,
-            is_causal=False,
-        )
+        with torch.backends.cuda.sdp_kernel(
+            enable_flash=True, enable_math=False, enable_mem_efficient=True
+        ):
+            out = torch.nn.functional.scaled_dot_product_attention(
+                q_rope,
+                k_rope,
+                v_,
+                dropout_p=0.0,
+                is_causal=False,
+            )
 
         grads = torch.autograd.grad(out, [q_, k_, v_], grad_outputs=grad_output)
 
