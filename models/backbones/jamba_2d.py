@@ -834,6 +834,14 @@ class DualSpaceJambaFlow(nn.Module):
         # 1. Handle input shape: x must be (B, C, H, W)
         if x.ndim != 4:
             raise ValueError(f"DualSpaceJambaFlow expects 4D input (B, C, H, W), got {x.ndim}D")
+
+        orig_b = x.shape[0]
+        pad_b = (4 - (orig_b % 4)) % 4
+        if pad_b > 0:
+            x = torch.nn.functional.pad(x, (0, 0, 0, 0, 0, 0, 0, pad_b))
+            t = torch.nn.functional.pad(t, (0, pad_b))
+            cond = torch.nn.functional.pad(cond, (0, 0, 0, 0, 0, pad_b))
+
         b, c, h, w = x.shape
         p = self.patch_size
 
@@ -853,11 +861,19 @@ class DualSpaceJambaFlow(nn.Module):
         # 3. Compute conditioning embedding
         # Time step embedding
         time_emb = self.time_embed(t)  # (B, dim)
+
         # Text embedding average pool and projection
+        # We compute pool before padding the seq_len to preserve exact means
         text_pooled = cond.mean(dim=1)  # (B, D_cond)
         text_emb = self.text_proj(text_pooled)  # (B, dim)
         # Joint conditioning embedding
         cond_emb = time_emb + text_emb  # (B, dim)
+
+        # Pad cond sequence length to multiple of 16 (e.g. CLIP 77 -> 80) for Tensor Cores
+        seq_len = cond.shape[1]
+        pad_len = (16 - (seq_len % 16)) % 16
+        if pad_len > 0:
+            cond = torch.nn.functional.pad(cond, (0, 0, 0, pad_len))
 
         # 4. Pass through backbone
         # 6. Run backbone
@@ -876,5 +892,8 @@ class DualSpaceJambaFlow(nn.Module):
         # Unpatchify: (B, H/p*W/p, C*p*p) -> (B, C, H, W)
         out = out.view(b, h_p, w_p, c, p, p)
         out = out.permute(0, 3, 1, 4, 2, 5).contiguous().view(b, c, h, w)
+
+        if pad_b > 0:
+            out = out[:orig_b]
 
         return out, r_losses

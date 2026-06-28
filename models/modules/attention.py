@@ -424,6 +424,32 @@ class SparseGlobalAttention(nn.Module):
         return self.out_proj(out)
 
 
+@torch.compile(mode="default", dynamic=True)
+def _ring_attn_math(
+    q: torch.Tensor,
+    curr_k: torch.Tensor,
+    curr_v: torch.Tensor,
+    local_max: torch.Tensor,
+    local_sum: torch.Tensor,
+    local_out: torch.Tensor,
+    scale: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    scores = torch.matmul(q, curr_k.transpose(-1, -2)) * scale
+    block_max = torch.max(scores, dim=-1, keepdim=True).values
+
+    new_max = torch.maximum(local_max, block_max)
+    exp_scale_old = torch.exp(local_max - new_max)
+    exp_scale_block = torch.exp(block_max - new_max)
+
+    exp_scores = torch.exp(scores - block_max)
+    block_sum = torch.sum(exp_scores, dim=-1, keepdim=True)
+
+    local_sum = local_sum * exp_scale_old + block_sum * exp_scale_block
+    block_out = torch.matmul(exp_scores, curr_v)
+    local_out = local_out * exp_scale_old + block_out * exp_scale_block
+    return new_max, local_sum, local_out
+
+
 class RingAttention(nn.Module):
     """Ring Attention implementation for Context Parallelism.
 
@@ -532,20 +558,9 @@ class RingAttention(nn.Module):
             buffer_v = torch.empty_like(curr_v)
 
         for step in range(world_size):
-            scores = torch.matmul(q, curr_k.transpose(-1, -2)) * self.scale
-            block_max = torch.max(scores, dim=-1, keepdim=True).values
-
-            new_max = torch.maximum(local_max, block_max)
-            exp_scale_old = torch.exp(local_max - new_max)
-            exp_scale_block = torch.exp(block_max - new_max)
-
-            exp_scores = torch.exp(scores - block_max)
-            block_sum = torch.sum(exp_scores, dim=-1, keepdim=True)
-
-            local_sum = local_sum * exp_scale_old + block_sum * exp_scale_block
-            block_out = torch.matmul(exp_scores, curr_v)
-            local_out = local_out * exp_scale_old + block_out * exp_scale_block
-            local_max = new_max
+            local_max, local_sum, local_out = _ring_attn_math(
+                q, curr_k, curr_v, local_max, local_sum, local_out, self.scale
+            )
 
             if step < world_size - 1:
                 next_k = buffer_k
