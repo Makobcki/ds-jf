@@ -402,11 +402,8 @@ class SparseGlobalAttention(nn.Module):
         # Compute attention using optimized SDPA backend (handles masking and softmax natively)
         # This prevents the slow unfused `where` and `isneginf` kernels.
         # SDPA boolean mask expects True for KEEP and False for DROP, matching our mask == 1 semantics.
-        if mask is not None and mask.dtype == torch.bool:
-            # Avoid boolean mask fallback in PyTorch
-            attn_mask = torch.zeros_like(mask, dtype=q.dtype)
-            attn_mask.masked_fill_(~mask, float("-inf"))
-            mask = attn_mask
+        if mask is not None:
+            mask = mask.bool()
 
         out = F.scaled_dot_product_attention(
             q,
@@ -483,9 +480,9 @@ class RingAttention(nn.Module):
             h = self.num_heads
             qkv = self.in_proj(x)
             q, k, v = qkv.chunk(3, dim=-1)
-            q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-            k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-            v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+            q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+            k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+            v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
             out = F.scaled_dot_product_attention(
                 q,
                 k,
@@ -508,9 +505,9 @@ class RingAttention(nn.Module):
         qkv = self.in_proj(x)
         q, k, v = qkv.chunk(3, dim=-1)
 
-        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
 
         local_max = torch.full(
             (batch_size, h, seq_len, 1), float("-inf"), device=x.device, dtype=q.dtype
