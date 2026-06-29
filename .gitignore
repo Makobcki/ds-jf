@@ -40,24 +40,24 @@ htmlcov/
 secrets/
 
 # Large datasets & models cache (if any)
-data/dataset/
+data/*/
+data/*.json
+data/*.jsonl
 runs/
 samples/
 *.pt
 *.pth
 *.bin
 *.onnx
+!data/utils/
 
 # Checkpoints
 checkpoints/
 
-# Latent and text cache
-data/cache/
-
 # Scratch and tests
 scratch/
 scratch_*.py
-run.log
+*.log
 *.db
 pytest_out*.txt
 pipeline_err.txt
