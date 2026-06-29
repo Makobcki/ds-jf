@@ -1,21 +1,21 @@
 training:
-  learning_rate: 6.0e-4
+  learning_rate: 1.0e-3
   optimizer: "adamw"  # adamw or adamw8bit
   warmup_percentage: 0.1
-  batch_size: 8
+  batch_size: 4
   num_workers: 4
   pin_memory: false
-  num_epochs: 64
+  num_epochs: 128
   precision: "bf16"
   grad_clip: 1.0
-  gradient_accumulation_steps: 128
+  gradient_accumulation_steps: 256
   gradient_checkpointing: false
   compile_mode: "default" # default, reduce-overhead, max-autotune.
   compile_dynamic: true
   logging:
     log_interval: 1
     profiler:
-      enabled: true
+      enabled: false
       wait: 1
       warmup: 1
       active: 2

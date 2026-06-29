@@ -1,5 +1,0 @@
-pyyaml>=6.0.1
-rich
-torch
-pytest>=8.2.0
-ruff
