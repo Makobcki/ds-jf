@@ -565,8 +565,8 @@ def _fused_mamba_scan_1d_bwd_op(
     grad_dt = torch.empty_like(dt, memory_format=torch.contiguous_format)
 
     grad_A_workspace = torch.empty((B1, B2, D, N), device=x.device, dtype=torch.float32)
-    grad_B_workspace = torch.empty((D, B1, B2, L, N), device=x.device, dtype=torch.float32)
-    grad_C_workspace = torch.empty((D, B1, B2, L, N), device=x.device, dtype=torch.float32)
+    grad_B_workspace = torch.empty((B1, B2, L, D, N), device=x.device, dtype=torch.float32)
+    grad_C_workspace = torch.empty((B1, B2, L, D, N), device=x.device, dtype=torch.float32)
 
     _fused_scan_bwd_kernel[grid](  # type: ignore
         x,
@@ -617,15 +617,15 @@ def _fused_mamba_scan_1d_bwd_op(
         stride_b2_gdt=grad_dt.stride(1),
         stride_l_gdt=grad_dt.stride(2),
         stride_d_gdt=grad_dt.stride(3),
-        stride_b1_gB=grad_B_workspace.stride(1),
-        stride_b2_gB=grad_B_workspace.stride(2),
-        stride_d_gB=grad_B_workspace.stride(0),
-        stride_l_gB=grad_B_workspace.stride(3),
+        stride_b1_gB=grad_B_workspace.stride(0),
+        stride_b2_gB=grad_B_workspace.stride(1),
+        stride_d_gB=grad_B_workspace.stride(3),
+        stride_l_gB=grad_B_workspace.stride(2),
         stride_n_gB=grad_B_workspace.stride(4),
-        stride_b1_gC=grad_C_workspace.stride(1),
-        stride_b2_gC=grad_C_workspace.stride(2),
-        stride_d_gC=grad_C_workspace.stride(0),
-        stride_l_gC=grad_C_workspace.stride(3),
+        stride_b1_gC=grad_C_workspace.stride(0),
+        stride_b2_gC=grad_C_workspace.stride(1),
+        stride_d_gC=grad_C_workspace.stride(3),
+        stride_l_gC=grad_C_workspace.stride(2),
         stride_n_gC=grad_C_workspace.stride(4),
         stride_b2_A=A.stride(0) if A.ndim == 3 else 0,
         stride_d_A=A.stride(1) if A.ndim == 3 else A.stride(0),
@@ -635,9 +635,16 @@ def _fused_mamba_scan_1d_bwd_op(
     )
 
     grad_A_sum = grad_A_workspace.sum(dim=0)
-    grad_A = grad_A_sum.view(A.shape).to(A.dtype)
-    grad_B = grad_B_workspace.sum(dim=0).view(B.shape).to(B.dtype)
-    grad_C = grad_C_workspace.sum(dim=0).view(C.shape).to(C.dtype)
+
+    if A.ndim == 1:
+        grad_A = grad_A_sum.sum(dim=(0, 1)).to(A.dtype)
+    elif A.ndim == 2:
+        grad_A = grad_A_sum.sum(dim=0).to(A.dtype)
+    else:
+        grad_A = grad_A_sum.to(A.dtype)
+
+    grad_B = grad_B_workspace.sum(dim=3).view(B.shape).to(B.dtype)
+    grad_C = grad_C_workspace.sum(dim=3).view(C.shape).to(C.dtype)
     if len(orig_x_shape) == 3:
         grad_x = grad_x.squeeze(1)
         grad_dt = grad_dt.squeeze(1)
