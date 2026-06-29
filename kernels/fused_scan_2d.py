@@ -750,10 +750,14 @@ def fused_2d_scan_op(
 
         A_exp = A.unsqueeze(-1).expand(n_heads, state_dim).unsqueeze(1).expand(-1, head_dim, -1)
 
-        x_h = x_ssm.permute(0, 1, 3, 2, 4).flatten(0, 1)
-        dt_h = dt_proj.permute(0, 1, 3, 2).flatten(0, 1).unsqueeze(-1).expand(-1, -1, -1, head_dim)
-        B_h = B_proj.permute(0, 1, 3, 2, 4).flatten(0, 1)
-        C_h = C_proj.permute(0, 1, 3, 2, 4).flatten(0, 1)
+        x_h = x_ssm.permute(0, 1, 3, 2, 4).reshape(batch_size * H, n_heads, W, head_dim)
+        dt_h = (
+            dt_proj.permute(0, 1, 3, 2)
+            .reshape(batch_size * H, n_heads, W, 1)
+            .expand(-1, -1, -1, head_dim)
+        )
+        B_h = B_proj.permute(0, 1, 3, 2, 4).reshape(batch_size * H, n_heads, W, state_dim)
+        C_h = C_proj.permute(0, 1, 3, 2, 4).reshape(batch_size * H, n_heads, W, state_dim)
 
         y_fwd = fused_mamba_scan_1d(x_h, dt_h, A_exp, B_h, C_h)
         y_fwd = y_fwd.view(batch_size, H, n_heads, W, head_dim).permute(0, 1, 3, 2, 4)
@@ -767,10 +771,14 @@ def fused_2d_scan_op(
         y_bwd = torch.flip(y_bwd, dims=[2])
         y_bwd = y_bwd.view(batch_size, H, n_heads, W, head_dim).permute(0, 1, 3, 2, 4)
 
-        x_v = x_ssm.permute(0, 2, 3, 1, 4).flatten(0, 1)
-        dt_v = dt_proj.permute(0, 2, 3, 1).flatten(0, 1).unsqueeze(-1).expand(-1, -1, -1, head_dim)
-        B_v = B_proj.permute(0, 2, 3, 1, 4).flatten(0, 1)
-        C_v = C_proj.permute(0, 2, 3, 1, 4).flatten(0, 1)
+        x_v = x_ssm.permute(0, 2, 3, 1, 4).reshape(batch_size * W, n_heads, H, head_dim)
+        dt_v = (
+            dt_proj.permute(0, 2, 3, 1)
+            .reshape(batch_size * W, n_heads, H, 1)
+            .expand(-1, -1, -1, head_dim)
+        )
+        B_v = B_proj.permute(0, 2, 3, 1, 4).reshape(batch_size * W, n_heads, H, state_dim)
+        C_v = C_proj.permute(0, 2, 3, 1, 4).reshape(batch_size * W, n_heads, H, state_dim)
 
         y_dn = fused_mamba_scan_1d(x_v, dt_v, A_exp, B_v, C_v)
         y_dn = y_dn.view(batch_size, W, n_heads, H, head_dim).permute(0, 3, 1, 2, 4)

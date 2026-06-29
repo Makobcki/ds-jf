@@ -41,7 +41,7 @@ def _make_small_pipeline() -> DSJFPipeline:
         latent_channels=16,
     )
     decoder = LatentDecoder(spatial_dim=16, base_dim=32)
-    cfm = ContinuousFlowMatching(sigma_min=1e-4)
+    cfm = ContinuousFlowMatching()
 
     return DSJFPipeline(
         encoder=encoder,

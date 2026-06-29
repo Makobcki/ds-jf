@@ -424,7 +424,6 @@ class SparseGlobalAttention(nn.Module):
         return self.out_proj(out)
 
 
-@torch.compile(mode="default", dynamic=True)
 def _ring_attn_math(
     q: torch.Tensor,
     curr_k: torch.Tensor,
