@@ -740,74 +740,45 @@ def fused_2d_scan_op(
     from kernels.parallel_scan import fused_mamba_scan_1d
 
     try:
-        B_proj = torch.einsum("bhwd,nsd->bhwns", x, W_B).contiguous()
-        C_proj = torch.einsum("bhwd,nsd->bhwns", x, W_C).contiguous()
+        B_proj = torch.einsum("bhwd,nsd->bhwns", x, W_B)
+        C_proj = torch.einsum("bhwd,nsd->bhwns", x, W_C)
         dt_proj = torch.einsum("bhwd,nd->bhwn", x, W_dt)
         if dt_bias is not None:
             dt_proj += dt_bias
-        dt_proj = dt_proj.contiguous()
 
         x_ssm = x.view(batch_size, H, W, n_heads, head_dim)
 
-        A_exp = A.unsqueeze(-1).expand(n_heads, state_dim).contiguous().unsqueeze(1)
+        A_exp = A.unsqueeze(-1).expand(n_heads, state_dim).unsqueeze(1).expand(-1, head_dim, -1)
 
-        x_h = (
-            x_ssm.permute(0, 1, 3, 2, 4).reshape(batch_size * H, n_heads, W, head_dim).contiguous()
-        )
-        dt_h = (
-            dt_proj.permute(0, 1, 3, 2)
-            .reshape(batch_size * H, n_heads, W, 1)
-            .expand(-1, -1, -1, head_dim)
-        )
-        B_h = (
-            B_proj.permute(0, 1, 3, 2, 4)
-            .reshape(batch_size * H, n_heads, W, state_dim)
-            .contiguous()
-        )
-        C_h = (
-            C_proj.permute(0, 1, 3, 2, 4)
-            .reshape(batch_size * H, n_heads, W, state_dim)
-            .contiguous()
-        )
+        x_h = x_ssm.permute(0, 1, 3, 2, 4).flatten(0, 1)
+        dt_h = dt_proj.permute(0, 1, 3, 2).flatten(0, 1).unsqueeze(-1).expand(-1, -1, -1, head_dim)
+        B_h = B_proj.permute(0, 1, 3, 2, 4).flatten(0, 1)
+        C_h = C_proj.permute(0, 1, 3, 2, 4).flatten(0, 1)
 
         y_fwd = fused_mamba_scan_1d(x_h, dt_h, A_exp, B_h, C_h)
         y_fwd = y_fwd.view(batch_size, H, n_heads, W, head_dim).permute(0, 1, 3, 2, 4)
 
-        x_h_rev = torch.flip(x_h, dims=[2]).contiguous()
-        dt_h_rev = torch.flip(dt_h, dims=[2]).contiguous()
-        B_h_rev = torch.flip(B_h, dims=[2]).contiguous()
-        C_h_rev = torch.flip(C_h, dims=[2]).contiguous()
+        x_h_rev = torch.flip(x_h, dims=[2])
+        dt_h_rev = torch.flip(dt_h, dims=[2])
+        B_h_rev = torch.flip(B_h, dims=[2])
+        C_h_rev = torch.flip(C_h, dims=[2])
 
         y_bwd = fused_mamba_scan_1d(x_h_rev, dt_h_rev, A_exp, B_h_rev, C_h_rev)
         y_bwd = torch.flip(y_bwd, dims=[2])
         y_bwd = y_bwd.view(batch_size, H, n_heads, W, head_dim).permute(0, 1, 3, 2, 4)
 
-        x_v = (
-            x_ssm.permute(0, 2, 3, 1, 4).reshape(batch_size * W, n_heads, H, head_dim).contiguous()
-        )
-        dt_v = (
-            dt_proj.permute(0, 2, 3, 1)
-            .reshape(batch_size * W, n_heads, H, 1)
-            .expand(-1, -1, -1, head_dim)
-        )
-        B_v = (
-            B_proj.permute(0, 2, 3, 1, 4)
-            .reshape(batch_size * W, n_heads, H, state_dim)
-            .contiguous()
-        )
-        C_v = (
-            C_proj.permute(0, 2, 3, 1, 4)
-            .reshape(batch_size * W, n_heads, H, state_dim)
-            .contiguous()
-        )
+        x_v = x_ssm.permute(0, 2, 3, 1, 4).flatten(0, 1)
+        dt_v = dt_proj.permute(0, 2, 3, 1).flatten(0, 1).unsqueeze(-1).expand(-1, -1, -1, head_dim)
+        B_v = B_proj.permute(0, 2, 3, 1, 4).flatten(0, 1)
+        C_v = C_proj.permute(0, 2, 3, 1, 4).flatten(0, 1)
 
         y_dn = fused_mamba_scan_1d(x_v, dt_v, A_exp, B_v, C_v)
         y_dn = y_dn.view(batch_size, W, n_heads, H, head_dim).permute(0, 3, 1, 2, 4)
 
-        x_v_rev = torch.flip(x_v, dims=[2]).contiguous()
-        dt_v_rev = torch.flip(dt_v, dims=[2]).contiguous()
-        B_v_rev = torch.flip(B_v, dims=[2]).contiguous()
-        C_v_rev = torch.flip(C_v, dims=[2]).contiguous()
+        x_v_rev = torch.flip(x_v, dims=[2])
+        dt_v_rev = torch.flip(dt_v, dims=[2])
+        B_v_rev = torch.flip(B_v, dims=[2])
+        C_v_rev = torch.flip(C_v, dims=[2])
 
         y_up = fused_mamba_scan_1d(x_v_rev, dt_v_rev, A_exp, B_v_rev, C_v_rev)
         y_up = torch.flip(y_up, dims=[2])

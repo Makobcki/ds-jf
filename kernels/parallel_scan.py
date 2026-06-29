@@ -206,14 +206,19 @@ def _fused_scan_bwd_kernel(
     stride_d_gdt,
     stride_b1_gB,
     stride_b2_gB,
+    stride_d_gB,
     stride_l_gB,
     stride_n_gB,
     stride_b1_gC,
     stride_b2_gC,
+    stride_d_gC,
     stride_l_gC,
     stride_n_gC,
     stride_b2_A,
     stride_d_A,
+    stride_b1_gA,
+    stride_b2_gA,
+    stride_d_gA,
 ):
     batch_idx = tl.program_id(0)
     d_idx = tl.program_id(1)
@@ -242,19 +247,29 @@ def _fused_scan_bwd_kernel(
 
     grad_x_base = grad_x_ptr + b1_idx * stride_b1_gx + b2_idx * stride_b2_gx + d_idx * stride_d_gx
     grad_dt_base = (
-        grad_dt_ptr + b1_idx * stride_b1_gdt + b2_idx * stride_b2_gdt + d_idx * stride_d_gdt
+        grad_dt_ptr + d_idx * stride_d_gdt + b1_idx * stride_b1_gdt + b2_idx * stride_b2_gdt
     )
 
     B_base = B_ptr + b1_idx * stride_b1_B + b2_idx * stride_b2_B + n_offsets * stride_n_B
     C_base = C_ptr + b1_idx * stride_b1_C + b2_idx * stride_b2_C + n_offsets * stride_n_C
 
     grad_B_base = (
-        grad_B_ptr + b1_idx * stride_b1_gB + b2_idx * stride_b2_gB + n_offsets * stride_n_gB
+        grad_B_ptr
+        + d_idx * stride_d_gB
+        + b1_idx * stride_b1_gB
+        + b2_idx * stride_b2_gB
+        + n_offsets * stride_n_gB
     )
     grad_C_base = (
-        grad_C_ptr + b1_idx * stride_b1_gC + b2_idx * stride_b2_gC + n_offsets * stride_n_gC
+        grad_C_ptr
+        + d_idx * stride_d_gC
+        + b1_idx * stride_b1_gC
+        + b2_idx * stride_b2_gC
+        + n_offsets * stride_n_gC
     )
-    grad_A_base = grad_A_ptr + b2_idx * stride_b2_A + d_idx * stride_d_A + n_offsets
+    grad_A_base = (
+        grad_A_ptr + d_idx * stride_d_gA + b1_idx * stride_b1_gA + b2_idx * stride_b2_gA + n_offsets
+    )
 
     chunk_states_base = chunk_states_ptr + batch_idx * stride_b_c + d_idx * stride_d_c + n_offsets
     h_workspace_base = h_workspace_ptr + batch_idx * stride_b_w + d_idx * stride_d_w + n_offsets
@@ -325,13 +340,13 @@ def _fused_scan_bwd_kernel(
 
             dh = dh_t * dA_t
 
-            tl.atomic_add(grad_B_base + t * stride_l_gB, d_B, mask=mask_n)
-            tl.atomic_add(grad_C_base + t * stride_l_gC, d_C, mask=mask_n)
+            tl.store(grad_B_base + t * stride_l_gB, d_B, mask=mask_n)
+            tl.store(grad_C_base + t * stride_l_gC, d_C, mask=mask_n)
 
             tl.store(grad_x_base + t * stride_l_gx, d_x)
             tl.store(grad_dt_base + t * stride_l_gdt, d_dt)
 
-    tl.atomic_add(grad_A_base, d_A_accum, mask=mask_n)
+    tl.store(grad_A_base, d_A_accum, mask=mask_n)
 
 
 @torch.library.custom_op("ds_jf::fused_mamba_scan_1d_op", mutates_args=())
@@ -347,13 +362,13 @@ def fused_mamba_scan_1d_op(
         C = C.unsqueeze(1)
 
     B1, B2, L, D = x.shape
-    N = A.shape[1]
+    N = A.shape[-1]
 
     if not x.is_cuda:
         try:
             # Naive CPU fallback for 1D scan
             B1, B2, L, D = x.shape
-            N = A.shape[1]
+            N = A.shape[-1]
             y = torch.empty_like(x)
             A_neg = -torch.exp(A)
 
@@ -466,7 +481,7 @@ def _fused_mamba_scan_1d_bwd_op(
                 C_c = C.detach().requires_grad_(True)
 
                 B1, B2, L, D = x_c.shape
-                N = A_c.shape[1]
+                N = A_c.shape[-1]
                 y_c = torch.empty_like(x_c)
                 A_neg = -torch.exp(A_c)
                 for b1 in range(B1):
@@ -505,7 +520,7 @@ def _fused_mamba_scan_1d_bwd_op(
             pass
 
     B1, B2, L, D = x.shape
-    N = A.shape[1]
+    N = A.shape[-1]
 
     CHUNK_SIZE = 32
     num_chunks = (L + CHUNK_SIZE - 1) // CHUNK_SIZE
@@ -528,7 +543,7 @@ def _fused_mamba_scan_1d_bwd_op(
         N,  # pyright: ignore
         BLOCK_N=BLOCK_N,
         CHUNK_SIZE=CHUNK_SIZE,  # type: ignore
-        num_chunks=num_chunks,
+        num_chunks=num_chunks,  # type: ignore
         B2=B2,  # pyright: ignore
         stride_b1_x=x.stride(0),
         stride_b2_x=x.stride(1),
@@ -546,12 +561,12 @@ def _fused_mamba_scan_1d_bwd_op(
         stride_d_A=A.stride(1) if A.ndim == 3 else A.stride(0),
     )
 
-    grad_x = torch.empty_like(x)
-    grad_dt = torch.empty_like(dt)
+    grad_x = torch.empty_like(x, memory_format=torch.contiguous_format)
+    grad_dt = torch.empty_like(dt, memory_format=torch.contiguous_format)
 
-    grad_A = torch.zeros_like(A, dtype=torch.float32)
-    grad_B = torch.zeros_like(B, dtype=torch.float32)
-    grad_C = torch.zeros_like(C, dtype=torch.float32)
+    grad_A_workspace = torch.empty((B1, B2, D, N), device=x.device, dtype=torch.float32)
+    grad_B_workspace = torch.empty((D, B1, B2, L, N), device=x.device, dtype=torch.float32)
+    grad_C_workspace = torch.empty((D, B1, B2, L, N), device=x.device, dtype=torch.float32)
 
     _fused_scan_bwd_kernel[grid](  # type: ignore
         x,
@@ -564,15 +579,15 @@ def _fused_mamba_scan_1d_bwd_op(
         grad_y,
         grad_x,
         grad_dt,
-        grad_A,
-        grad_B,
-        grad_C,
+        grad_A_workspace,
+        grad_B_workspace,
+        grad_C_workspace,
         L,  # pyright: ignore
         D,  # pyright: ignore
         N,  # pyright: ignore
         BLOCK_N=BLOCK_N,
         CHUNK_SIZE=CHUNK_SIZE,  # type: ignore
-        num_chunks=num_chunks,
+        num_chunks=num_chunks,  # type: ignore
         B2=B2,  # pyright: ignore
         stride_b1_x=x.stride(0),
         stride_b2_x=x.stride(1),
@@ -602,22 +617,27 @@ def _fused_mamba_scan_1d_bwd_op(
         stride_b2_gdt=grad_dt.stride(1),
         stride_l_gdt=grad_dt.stride(2),
         stride_d_gdt=grad_dt.stride(3),
-        stride_b1_gB=grad_B.stride(0),
-        stride_b2_gB=grad_B.stride(1),
-        stride_l_gB=grad_B.stride(2),
-        stride_n_gB=grad_B.stride(3),
-        stride_b1_gC=grad_C.stride(0),
-        stride_b2_gC=grad_C.stride(1),
-        stride_l_gC=grad_C.stride(2),
-        stride_n_gC=grad_C.stride(3),
+        stride_b1_gB=grad_B_workspace.stride(1),
+        stride_b2_gB=grad_B_workspace.stride(2),
+        stride_d_gB=grad_B_workspace.stride(0),
+        stride_l_gB=grad_B_workspace.stride(3),
+        stride_n_gB=grad_B_workspace.stride(4),
+        stride_b1_gC=grad_C_workspace.stride(1),
+        stride_b2_gC=grad_C_workspace.stride(2),
+        stride_d_gC=grad_C_workspace.stride(0),
+        stride_l_gC=grad_C_workspace.stride(3),
+        stride_n_gC=grad_C_workspace.stride(4),
         stride_b2_A=A.stride(0) if A.ndim == 3 else 0,
         stride_d_A=A.stride(1) if A.ndim == 3 else A.stride(0),
+        stride_b1_gA=grad_A_workspace.stride(0),
+        stride_b2_gA=grad_A_workspace.stride(1),
+        stride_d_gA=grad_A_workspace.stride(2),
     )
 
-    grad_A = grad_A.to(A.dtype)
-    grad_B = grad_B.to(B.dtype)
-    grad_C = grad_C.to(C.dtype)
-
+    grad_A_sum = grad_A_workspace.sum(dim=0)
+    grad_A = grad_A_sum.view(A.shape).to(A.dtype)
+    grad_B = grad_B_workspace.sum(dim=0).view(B.shape).to(B.dtype)
+    grad_C = grad_C_workspace.sum(dim=0).view(C.shape).to(C.dtype)
     if len(orig_x_shape) == 3:
         grad_x = grad_x.squeeze(1)
         grad_dt = grad_dt.squeeze(1)
@@ -637,11 +657,12 @@ def _fused_mamba_scan_1d_bwd_fake(
     grad_y: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     orig_x_shape = x.shape
-    grad_x = torch.empty_like(x)
-    grad_dt = torch.empty_like(dt)
-    grad_A = torch.empty_like(A)
-    grad_B = torch.empty_like(B)
-    grad_C = torch.empty_like(C)
+    grad_x = torch.empty_like(x, memory_format=torch.contiguous_format)
+    grad_dt = torch.empty_like(dt, memory_format=torch.contiguous_format)
+    grad_A = torch.empty_like(A, memory_format=torch.contiguous_format)
+    grad_B = torch.empty_like(B, memory_format=torch.contiguous_format)
+    grad_C = torch.empty_like(C, memory_format=torch.contiguous_format)
+
     if len(orig_x_shape) == 3:
         pass
     return grad_x, grad_dt, grad_A, grad_B, grad_C
