@@ -1,5 +1,3 @@
-import typing
-
 # ruff: noqa: ANN001, ANN201, ANN202, ANN205
 import torch
 import triton
@@ -719,7 +717,6 @@ def _fused_2d_scan_bwd_kernel(
     tl.atomic_add(grad_A_ptr + head_idx, grad_A_accum)
 
 
-@torch.library.custom_op("ds_jf::fused_2d_scan_op", mutates_args=())
 def fused_2d_scan_op(
     x: torch.Tensor,
     A: torch.Tensor,
@@ -732,204 +729,102 @@ def fused_2d_scan_op(
     batch_size, H, W, inner_dim = x.shape
     n_heads, state_dim, _ = W_B.shape
 
-    y = torch.empty((batch_size, H, W, n_heads, head_dim), device=x.device, dtype=x.dtype)
-
-    BLOCK_H = max(16, triton.next_power_of_2(H))
-    BLOCK_W = max(16, triton.next_power_of_2(W))
-    BLOCK_N = max(16, triton.next_power_of_2(state_dim))
-    BLOCK_P = max(16, triton.next_power_of_2(head_dim))
-    BLOCK_D = 32
-
-    grid = (batch_size, n_heads)
-
     if not x.is_cuda:
         try:
             return naive_ssd_reference_2d(x, A, W_B, W_C, W_dt, dt_bias, head_dim).clone()
         except Exception:
-            return y
+            return torch.empty(
+                (batch_size, H, W, n_heads, head_dim), device=x.device, dtype=x.dtype
+            )
+
+    from kernels.parallel_scan import fused_mamba_scan_1d
 
     try:
-        _fused_2d_scan_kernel[grid](  # type: ignore
-            x,
-            A,
-            W_B,
-            W_C,
-            W_dt,
-            dt_bias,
-            y,
-            H,
-            W,
-            state_dim,
-            head_dim,
-            inner_dim,
-            x.stride(0),
-            x.stride(1),
-            x.stride(2),
-            x.stride(3),
-            W_B.stride(0),
-            W_B.stride(1),
-            W_B.stride(2),
-            W_C.stride(0),
-            W_C.stride(1),
-            W_C.stride(2),
-            W_dt.stride(0),
-            W_dt.stride(1),
-            y.stride(0),
-            y.stride(1),
-            y.stride(2),
-            y.stride(3),
-            y.stride(4),
-            BLOCK_H=BLOCK_H,
-            BLOCK_W=BLOCK_W,
-            BLOCK_N=BLOCK_N,
-            BLOCK_P=BLOCK_P,
-            BLOCK_D=BLOCK_D,  # type: ignore
-            HAS_DT_BIAS=dt_bias is not None,  # type: ignore
+        B_proj = torch.einsum("bhwd,nsd->bhwns", x, W_B).contiguous()
+        C_proj = torch.einsum("bhwd,nsd->bhwns", x, W_C).contiguous()
+        dt_proj = torch.einsum("bhwd,nd->bhwn", x, W_dt)
+        if dt_bias is not None:
+            dt_proj += dt_bias
+        dt_proj = dt_proj.contiguous()
+
+        x_ssm = x.view(batch_size, H, W, n_heads, head_dim)
+
+        A_exp = A.unsqueeze(-1).expand(n_heads, state_dim).contiguous().unsqueeze(1)
+
+        x_h = (
+            x_ssm.permute(0, 1, 3, 2, 4).reshape(batch_size * H, n_heads, W, head_dim).contiguous()
         )
+        dt_h = (
+            dt_proj.permute(0, 1, 3, 2)
+            .reshape(batch_size * H, n_heads, W, 1)
+            .expand(-1, -1, -1, head_dim)
+        )
+        B_h = (
+            B_proj.permute(0, 1, 3, 2, 4)
+            .reshape(batch_size * H, n_heads, W, state_dim)
+            .contiguous()
+        )
+        C_h = (
+            C_proj.permute(0, 1, 3, 2, 4)
+            .reshape(batch_size * H, n_heads, W, state_dim)
+            .contiguous()
+        )
+
+        y_fwd = fused_mamba_scan_1d(x_h, dt_h, A_exp, B_h, C_h)
+        y_fwd = y_fwd.view(batch_size, H, n_heads, W, head_dim).permute(0, 1, 3, 2, 4)
+
+        x_h_rev = torch.flip(x_h, dims=[2]).contiguous()
+        dt_h_rev = torch.flip(dt_h, dims=[2]).contiguous()
+        B_h_rev = torch.flip(B_h, dims=[2]).contiguous()
+        C_h_rev = torch.flip(C_h, dims=[2]).contiguous()
+
+        y_bwd = fused_mamba_scan_1d(x_h_rev, dt_h_rev, A_exp, B_h_rev, C_h_rev)
+        y_bwd = torch.flip(y_bwd, dims=[2])
+        y_bwd = y_bwd.view(batch_size, H, n_heads, W, head_dim).permute(0, 1, 3, 2, 4)
+
+        x_v = (
+            x_ssm.permute(0, 2, 3, 1, 4).reshape(batch_size * W, n_heads, H, head_dim).contiguous()
+        )
+        dt_v = (
+            dt_proj.permute(0, 2, 3, 1)
+            .reshape(batch_size * W, n_heads, H, 1)
+            .expand(-1, -1, -1, head_dim)
+        )
+        B_v = (
+            B_proj.permute(0, 2, 3, 1, 4)
+            .reshape(batch_size * W, n_heads, H, state_dim)
+            .contiguous()
+        )
+        C_v = (
+            C_proj.permute(0, 2, 3, 1, 4)
+            .reshape(batch_size * W, n_heads, H, state_dim)
+            .contiguous()
+        )
+
+        y_dn = fused_mamba_scan_1d(x_v, dt_v, A_exp, B_v, C_v)
+        y_dn = y_dn.view(batch_size, W, n_heads, H, head_dim).permute(0, 3, 1, 2, 4)
+
+        x_v_rev = torch.flip(x_v, dims=[2]).contiguous()
+        dt_v_rev = torch.flip(dt_v, dims=[2]).contiguous()
+        B_v_rev = torch.flip(B_v, dims=[2]).contiguous()
+        C_v_rev = torch.flip(C_v, dims=[2]).contiguous()
+
+        y_up = fused_mamba_scan_1d(x_v_rev, dt_v_rev, A_exp, B_v_rev, C_v_rev)
+        y_up = torch.flip(y_up, dims=[2])
+        y_up = y_up.view(batch_size, W, n_heads, H, head_dim).permute(0, 3, 1, 2, 4)
+
+        return y_fwd + y_bwd + y_dn + y_up
     except Exception as e:
         if "data pointer" in str(e) or "FakeTensor" in str(e) or "Functional" in str(e):
-            return y
+            return torch.empty(
+                (batch_size, H, W, n_heads, head_dim), device=x.device, dtype=x.dtype
+            )
         try:
             return naive_ssd_reference_2d(x, A, W_B, W_C, W_dt, dt_bias, head_dim).clone()
         except Exception:
             raise e from None
 
-    return y
 
-
-@fused_2d_scan_op.register_fake
-def _fused_2d_scan_fake(
-    x: torch.Tensor,
-    A: torch.Tensor,
-    W_B: torch.Tensor,
-    W_C: torch.Tensor,
-    W_dt: torch.Tensor,
-    dt_bias: torch.Tensor | None,
-    head_dim: int,
-) -> torch.Tensor:
-    batch_size, H, W, inner_dim = x.shape
-    n_heads = W_B.shape[0]
-    return torch.empty((batch_size, H, W, n_heads, head_dim), dtype=x.dtype, device=x.device)
-
-
-def _fused_2d_scan_backward(
-    ctx: typing.Any, grad_y: torch.Tensor
-) -> tuple[
-    torch.Tensor | None,
-    torch.Tensor | None,
-    torch.Tensor | None,
-    torch.Tensor | None,
-    torch.Tensor | None,
-    torch.Tensor | None,
-    None,
-]:
-    x, A, W_B, W_C, W_dt, dt_bias = ctx.saved_tensors
-    head_dim = ctx.head_dim
-
-    grad_x = torch.zeros_like(x)
-    grad_A = torch.zeros_like(A)
-    grad_W_B = torch.zeros_like(W_B)
-    grad_W_C = torch.zeros_like(W_C)
-    grad_W_dt = torch.zeros_like(W_dt)
-    grad_dt_bias = torch.zeros_like(dt_bias) if dt_bias is not None else None
-
-    if not x.is_cuda:
-        try:
-            with torch.enable_grad():
-                x_c = x.detach().requires_grad_(True)
-                A_c = A.detach().requires_grad_(True)
-                W_B_c = W_B.detach().requires_grad_(True)
-                W_C_c = W_C.detach().requires_grad_(True)
-                W_dt_c = W_dt.detach().requires_grad_(True)
-                dt_bias_c = dt_bias.detach().requires_grad_(True) if dt_bias is not None else None
-                out = naive_ssd_reference_2d(x_c, A_c, W_B_c, W_C_c, W_dt_c, dt_bias_c, head_dim)
-                out.backward(grad_y)
-                return (
-                    x_c.grad,
-                    A_c.grad,
-                    W_B_c.grad,
-                    W_C_c.grad,
-                    W_dt_c.grad,
-                    (dt_bias_c.grad if dt_bias is not None else None),  # pyright: ignore
-                    None,
-                )
-        except Exception:
-            pass
-
-    batch_size, H, W, inner_dim = x.shape
-    n_heads, state_dim, _ = W_B.shape
-
-    BLOCK_H = max(16, triton.next_power_of_2(H))
-    BLOCK_W = max(16, triton.next_power_of_2(W))
-    BLOCK_N = max(16, triton.next_power_of_2(state_dim))
-    BLOCK_P = max(16, triton.next_power_of_2(head_dim))
-    BLOCK_D = 32
-
-    grid = (batch_size, n_heads)
-
-    import contextlib
-
-    with contextlib.suppress(Exception):
-        _fused_2d_scan_bwd_kernel[grid](  # type: ignore
-            x,
-            A,
-            W_B,
-            W_C,
-            W_dt,
-            dt_bias,
-            grad_y,
-            grad_x,
-            grad_A,
-            grad_W_B,
-            grad_W_C,
-            grad_W_dt,
-            grad_dt_bias,
-            H,
-            W,
-            state_dim,
-            head_dim,
-            inner_dim,
-            x.stride(0),
-            x.stride(1),
-            x.stride(2),
-            x.stride(3),
-            W_B.stride(0),
-            W_B.stride(1),
-            W_B.stride(2),
-            W_C.stride(0),
-            W_C.stride(1),
-            W_C.stride(2),
-            W_dt.stride(0),
-            W_dt.stride(1),
-            grad_y.stride(0),
-            grad_y.stride(1),
-            grad_y.stride(2),
-            grad_y.stride(3),
-            grad_y.stride(4),
-            BLOCK_H=BLOCK_H,
-            BLOCK_W=BLOCK_W,
-            BLOCK_N=BLOCK_N,
-            BLOCK_P=BLOCK_P,
-            BLOCK_D=BLOCK_D,  # type: ignore
-            HAS_DT_BIAS=dt_bias is not None,  # type: ignore
-        )
-
-    return grad_x, grad_A, grad_W_B, grad_W_C, grad_W_dt, grad_dt_bias, None
-
-
-def _setup_context_scan2d(ctx, inputs, output):
-    x, A, W_B, W_C, W_dt, dt_bias, head_dim = inputs
-    ctx.save_for_backward(x, A, W_B, W_C, W_dt, dt_bias)
-    ctx.head_dim = head_dim
-
-
-fused_2d_scan_op.register_autograd(
-    _fused_2d_scan_backward,
-    setup_context=_setup_context_scan2d,
-)
-
-
-@torch.compiler.allow_in_graph
 def fused_2d_scan(
     x: torch.Tensor,
     A: torch.Tensor,

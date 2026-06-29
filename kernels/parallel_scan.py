@@ -39,6 +39,8 @@ def _fused_scan_fwd_kernel(
     stride_b2_out,
     stride_l_out,
     stride_d_out,
+    stride_b2_A,
+    stride_d_A,
 ):
     batch_idx = tl.program_id(0)
     d_idx = tl.program_id(1)
@@ -49,7 +51,7 @@ def _fused_scan_fwd_kernel(
     n_offsets = tl.arange(0, BLOCK_N)
     mask_n = n_offsets < N
 
-    A_ptr_d = A_ptr + d_idx * N + n_offsets
+    A_ptr_d = A_ptr + b2_idx * stride_b2_A + d_idx * stride_d_A + n_offsets
     A_log = tl.load(A_ptr_d, mask=mask_n, other=0.0).to(tl.float32)
     A_neg = -tl.exp(A_log)
 
@@ -107,6 +109,8 @@ def _fused_recompute_fwd_kernel(
     stride_b2_B,
     stride_l_B,
     stride_n_B,
+    stride_b2_A,
+    stride_d_A,
 ):
     batch_idx = tl.program_id(0)
     d_idx = tl.program_id(1)
@@ -117,7 +121,7 @@ def _fused_recompute_fwd_kernel(
     n_offsets = tl.arange(0, BLOCK_N)
     mask_n = n_offsets < N
 
-    A_ptr_d = A_ptr + d_idx * N + n_offsets
+    A_ptr_d = A_ptr + b2_idx * stride_b2_A + d_idx * stride_d_A + n_offsets
     A_log = tl.load(A_ptr_d, mask=mask_n, other=0.0).to(tl.float32)
     A_neg = -tl.exp(A_log)
 
@@ -208,6 +212,8 @@ def _fused_scan_bwd_kernel(
     stride_b2_gC,
     stride_l_gC,
     stride_n_gC,
+    stride_b2_A,
+    stride_d_A,
 ):
     batch_idx = tl.program_id(0)
     d_idx = tl.program_id(1)
@@ -218,7 +224,7 @@ def _fused_scan_bwd_kernel(
     n_offsets = tl.arange(0, BLOCK_N)
     mask_n = n_offsets < N
 
-    A_ptr_d = A_ptr + d_idx * N + n_offsets
+    A_ptr_d = A_ptr + b2_idx * stride_b2_A + d_idx * stride_d_A + n_offsets
     A_log = tl.load(A_ptr_d, mask=mask_n, other=0.0).to(tl.float32)
     A_neg = -tl.exp(A_log)
 
@@ -248,7 +254,7 @@ def _fused_scan_bwd_kernel(
     grad_C_base = (
         grad_C_ptr + b1_idx * stride_b1_gC + b2_idx * stride_b2_gC + n_offsets * stride_n_gC
     )
-    grad_A_base = grad_A_ptr + d_idx * N + n_offsets
+    grad_A_base = grad_A_ptr + b2_idx * stride_b2_A + d_idx * stride_d_A + n_offsets
 
     chunk_states_base = chunk_states_ptr + batch_idx * stride_b_c + d_idx * stride_d_c + n_offsets
     h_workspace_base = h_workspace_ptr + batch_idx * stride_b_w + d_idx * stride_d_w + n_offsets
@@ -411,6 +417,8 @@ def fused_mamba_scan_1d_op(
             stride_b2_out=y.stride(1),
             stride_l_out=y.stride(2),
             stride_d_out=y.stride(3),
+            stride_b2_A=A.stride(0) if A.ndim == 3 else 0,
+            stride_d_A=A.stride(1) if A.ndim == 3 else A.stride(0),
         )
     except Exception as e:
         if "data pointer" in str(e) or "FakeTensor" in str(e) or "Functional" in str(e):
@@ -538,6 +546,8 @@ def _fused_mamba_scan_1d_backward(
         stride_b2_B=B.stride(1),
         stride_l_B=B.stride(2),
         stride_n_B=B.stride(3),
+        stride_b2_A=A.stride(0) if A.ndim == 3 else 0,
+        stride_d_A=A.stride(1) if A.ndim == 3 else A.stride(0),
     )
 
     grad_x = torch.empty_like(x)
@@ -604,6 +614,8 @@ def _fused_mamba_scan_1d_backward(
         stride_b2_gC=grad_C.stride(1),
         stride_l_gC=grad_C.stride(2),
         stride_n_gC=grad_C.stride(3),
+        stride_b2_A=A.stride(0) if A.ndim == 3 else 0,
+        stride_d_A=A.stride(1) if A.ndim == 3 else A.stride(0),
     )
 
     grad_A = grad_A.to(A.dtype)

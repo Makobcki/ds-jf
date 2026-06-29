@@ -26,8 +26,10 @@ if "PYTORCH_CUDA_ALLOC_CONF" not in os.environ:
     try:
         import torch._C._dynamo.eval_frame
 
-        torch._C._dynamo.eval_frame._set_lru_cache(False)
-    except (ImportError, AttributeError):
+        torch._C._dynamo.eval_frame._set_lru_cache(False)  # type: ignore
+    except ImportError:
+        pass
+    except AttributeError:
         pass
 
 logger = setup_logger("cli")
