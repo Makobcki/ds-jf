@@ -54,6 +54,9 @@ samples/
 # Checkpoints
 checkpoints/
 
+# Docs
+docs/P*.md
+
 # Scratch and tests
 scratch/
 scratch_*.py
