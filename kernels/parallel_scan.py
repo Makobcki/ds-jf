@@ -438,18 +438,15 @@ def _fused_mamba_scan_1d_fake(
     return torch.empty_like(x)
 
 
-def _fused_mamba_scan_1d_backward(
-    ctx: typing.Any, grad_y: torch.Tensor
-) -> tuple[
-    torch.Tensor | None,
-    torch.Tensor | None,
-    torch.Tensor | None,
-    torch.Tensor | None,
-    torch.Tensor | None,
-]:
-    x, dt, A, B, C = ctx.saved_tensors
-
-    # Store original shape for returning gradients
+@torch.library.custom_op("ds_jf::fused_mamba_scan_1d_bwd_op", mutates_args=())
+def _fused_mamba_scan_1d_bwd_op(
+    x: torch.Tensor,
+    dt: torch.Tensor,
+    A: torch.Tensor,
+    B: torch.Tensor,
+    C: torch.Tensor,
+    grad_y: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     orig_x_shape = x.shape
 
     if x.ndim == 3:
@@ -468,7 +465,6 @@ def _fused_mamba_scan_1d_backward(
                 B_c = B.detach().requires_grad_(True)
                 C_c = C.detach().requires_grad_(True)
 
-                # Re-run naive python forward
                 B1, B2, L, D = x_c.shape
                 N = A_c.shape[1]
                 y_c = torch.empty_like(x_c)
@@ -499,12 +495,12 @@ def _fused_mamba_scan_1d_backward(
                 grad_C = C_c.grad
 
                 if len(orig_x_shape) == 3:
-                    grad_x = grad_x.squeeze(1)
-                    grad_dt = grad_dt.squeeze(1)
-                    grad_B = grad_B.squeeze(1)
-                    grad_C = grad_C.squeeze(1)
+                    grad_x = grad_x.squeeze(1)  # type: ignore
+                    grad_dt = grad_dt.squeeze(1)  # type: ignore
+                    grad_B = grad_B.squeeze(1)  # type: ignore
+                    grad_C = grad_C.squeeze(1)  # type: ignore
 
-                return grad_x, grad_dt, grad_A, grad_B, grad_C
+                return grad_x, grad_dt, grad_A, grad_B, grad_C  # type: ignore
         except Exception:
             pass
 
@@ -629,6 +625,39 @@ def _fused_mamba_scan_1d_backward(
         grad_C = grad_C.squeeze(1)
 
     return grad_x, grad_dt, grad_A, grad_B, grad_C
+
+
+@_fused_mamba_scan_1d_bwd_op.register_fake
+def _fused_mamba_scan_1d_bwd_fake(
+    x: torch.Tensor,
+    dt: torch.Tensor,
+    A: torch.Tensor,
+    B: torch.Tensor,
+    C: torch.Tensor,
+    grad_y: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    orig_x_shape = x.shape
+    grad_x = torch.empty_like(x)
+    grad_dt = torch.empty_like(dt)
+    grad_A = torch.empty_like(A)
+    grad_B = torch.empty_like(B)
+    grad_C = torch.empty_like(C)
+    if len(orig_x_shape) == 3:
+        pass
+    return grad_x, grad_dt, grad_A, grad_B, grad_C
+
+
+def _fused_mamba_scan_1d_backward(
+    ctx: typing.Any, grad_y: torch.Tensor
+) -> tuple[
+    torch.Tensor | None,
+    torch.Tensor | None,
+    torch.Tensor | None,
+    torch.Tensor | None,
+    torch.Tensor | None,
+]:
+    x, dt, A, B, C = ctx.saved_tensors
+    return _fused_mamba_scan_1d_bwd_op(x, dt, A, B, C, grad_y)
 
 
 def _setup_context_scan1d(ctx, inputs, output):
