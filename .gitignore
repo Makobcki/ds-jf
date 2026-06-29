@@ -49,6 +49,7 @@ runs/
 samples/
 *.png
 *.ncu-rep
+.csv
 *.pt
 *.pth
 *.bin
