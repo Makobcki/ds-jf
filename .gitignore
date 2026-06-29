@@ -10,6 +10,7 @@ pip-log.txt
 pip-delete-this-directory.txt
 downloads/
 ipython_log.py
+.vscode
 
 # Distribution / packaging
 bin/
@@ -25,6 +26,7 @@ var/
 *.egg-info/
 .installed.cfg
 *.egg
+*.lock
 
 # Testing / Linting
 .ruff_cache/
@@ -45,6 +47,8 @@ data/*.json
 data/*.jsonl
 runs/
 samples/
+*.png
+*.ncu-rep
 *.pt
 *.pth
 *.bin
