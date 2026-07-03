@@ -1,9 +1,11 @@
-import torch
 import bitsandbytes as bnb
-from models.backbones.jamba_2d import DualSpaceJambaFlow, Jamba2DBackbone
-from torch.profiler import profile, record_function, ProfilerActivity
+import torch
+from torch.profiler import ProfilerActivity, profile, record_function
 
-def benchmark_training():
+from models.backbones.jamba_2d import DualSpaceJambaFlow, Jamba2DBackbone
+
+
+def benchmark_training() -> None:
     device = "cuda"
     dim = 512
     num_layers = 4
@@ -22,10 +24,14 @@ def benchmark_training():
         block_size=16,
         scan_directions=4,
     )
-    model = DualSpaceJambaFlow(backbone=backbone, latent_channels=16).to(device, dtype=torch.bfloat16)
-    optimizer = bnb.optim.AdamW8bit(model.parameters(), lr=1e-4)
+    model = DualSpaceJambaFlow(backbone=backbone, latent_channels=16).to(
+        device, dtype=torch.bfloat16
+    )
+    optimizer = bnb.optim.AdamW8bit  # pyright: ignore(model.parameters(), lr=1e-4)
 
-    x = torch.randn(batch_size, 16, latent_resolution, latent_resolution, device=device, dtype=torch.bfloat16)
+    x = torch.randn(
+        batch_size, 16, latent_resolution, latent_resolution, device=device, dtype=torch.bfloat16
+    )
     t = torch.rand(batch_size, device=device, dtype=torch.bfloat16)
     cond = torch.randn(batch_size, 77, 1024, device=device, dtype=torch.bfloat16)
 
@@ -38,16 +44,24 @@ def benchmark_training():
         optimizer.step()
 
     print("Profiling...")
-    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=True, profile_memory=True, with_stack=False) as prof:
-        with record_function("training_step"):
-            optimizer.zero_grad()
-            vt, _ = model(x, t, cond)
-            loss = vt.mean()
-            loss.backward()
-            optimizer.step()
+    with (
+        profile(
+            activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
+            record_shapes=True,
+            profile_memory=True,
+            with_stack=False,
+        ) as prof,
+        record_function("training_step"),
+    ):
+        optimizer.zero_grad()
+        vt, _ = model(x, t, cond)
+        loss = vt.mean()
+        loss.backward()
+        optimizer.step()
 
     print("=== PROFILING RESULTS ===")
     print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=30))
+
 
 if __name__ == "__main__":
     benchmark_training()

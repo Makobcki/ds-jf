@@ -292,6 +292,10 @@ def _fused_2d_scan_bwd_kernel(
     dt_bias = tl.load(dt_bias_ptr + head_idx).to(tl.float32) if HAS_DT_BIAS else 0.0
 
     grad_A_accum = 0.0
+    grad_W_B_accum = tl.zeros((BLOCK_N, BLOCK_D), dtype=tl.float32)
+    grad_W_C_accum = tl.zeros((BLOCK_N, BLOCK_D), dtype=tl.float32)
+    grad_W_dt_accum = tl.zeros((BLOCK_D,), dtype=tl.float32)
+    grad_dt_bias_accum = 0.0
 
     # Horizontal pass
     for h in range(H):
@@ -462,24 +466,9 @@ def _fused_2d_scan_bwd_kernel(
             grad_W_C_step = tl.dot(tl.trans(x_proj), grad_C, allow_tf32=True)
             grad_W_dt_step = tl.sum(x_proj * grad_dt[:, None], axis=0)
 
-            grad_W_B_ptrs = (
-                grad_W_B_ptr
-                + head_idx * stride_nh_wb
-                + offs_n[None, :] * stride_st_wb
-                + offs_d[:, None] * stride_d_wb
-            )
-            tl.atomic_add(grad_W_B_ptrs, grad_W_B_step, mask=mask_n[None, :] & mask_d[:, None])
-
-            grad_W_C_ptrs = (
-                grad_W_C_ptr
-                + head_idx * stride_nh_wc
-                + offs_n[None, :] * stride_st_wc
-                + offs_d[:, None] * stride_d_wc
-            )
-            tl.atomic_add(grad_W_C_ptrs, grad_W_C_step, mask=mask_n[None, :] & mask_d[:, None])
-
-            grad_W_dt_ptrs = grad_W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
-            tl.atomic_add(grad_W_dt_ptrs, grad_W_dt_step, mask=mask_d)
+            grad_W_B_accum += grad_W_B_step
+            grad_W_C_accum += grad_W_C_step
+            grad_W_dt_accum += grad_W_dt_step
 
             grad_x_proj = (
                 tl.dot(grad_B, tl.trans(W_B), allow_tf32=True)
@@ -495,7 +484,7 @@ def _fused_2d_scan_bwd_kernel(
             tl.atomic_add(grad_x_ptrs_proj, grad_x_proj, mask=mask_w[:, None] & mask_d[None, :])
 
         if HAS_DT_BIAS:
-            tl.atomic_add(grad_dt_bias_ptr + head_idx, tl.sum(grad_dt, axis=0))
+            grad_dt_bias_accum += tl.sum(grad_dt, axis=0)
 
         grad_x_ssm_ptrs = (
             grad_x_base
@@ -673,24 +662,9 @@ def _fused_2d_scan_bwd_kernel(
             grad_W_C_step = tl.dot(tl.trans(x_proj), grad_C, allow_tf32=True)
             grad_W_dt_step = tl.sum(x_proj * grad_dt[:, None], axis=0)
 
-            grad_W_B_ptrs = (
-                grad_W_B_ptr
-                + head_idx * stride_nh_wb
-                + offs_n[None, :] * stride_st_wb
-                + offs_d[:, None] * stride_d_wb
-            )
-            tl.atomic_add(grad_W_B_ptrs, grad_W_B_step, mask=mask_n[None, :] & mask_d[:, None])
-
-            grad_W_C_ptrs = (
-                grad_W_C_ptr
-                + head_idx * stride_nh_wc
-                + offs_n[None, :] * stride_st_wc
-                + offs_d[:, None] * stride_d_wc
-            )
-            tl.atomic_add(grad_W_C_ptrs, grad_W_C_step, mask=mask_n[None, :] & mask_d[:, None])
-
-            grad_W_dt_ptrs = grad_W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
-            tl.atomic_add(grad_W_dt_ptrs, grad_W_dt_step, mask=mask_d)
+            grad_W_B_accum += grad_W_B_step
+            grad_W_C_accum += grad_W_C_step
+            grad_W_dt_accum += grad_W_dt_step
 
             grad_x_proj = (
                 tl.dot(grad_B, tl.trans(W_B), allow_tf32=True)
@@ -706,7 +680,7 @@ def _fused_2d_scan_bwd_kernel(
             tl.atomic_add(grad_x_ptrs_proj, grad_x_proj, mask=mask_h[:, None] & mask_d[None, :])
 
         if HAS_DT_BIAS:
-            tl.atomic_add(grad_dt_bias_ptr + head_idx, tl.sum(grad_dt, axis=0))
+            grad_dt_bias_accum += tl.sum(grad_dt, axis=0)
 
         grad_x_ssm_ptrs = (
             grad_x_base
@@ -717,6 +691,31 @@ def _fused_2d_scan_bwd_kernel(
         tl.atomic_add(grad_x_ssm_ptrs, grad_x_ssm, mask=mask_h[:, None] & mask_p[None, :])
 
     tl.atomic_add(grad_A_ptr + head_idx, grad_A_accum)
+
+    offs_d_out = tl.arange(0, BLOCK_D)
+    mask_d_out = offs_d_out < inner_dim
+
+    grad_W_B_ptrs_out = (
+        grad_W_B_ptr
+        + head_idx * stride_nh_wb
+        + offs_n[None, :] * stride_st_wb
+        + offs_d_out[:, None] * stride_d_wb
+    )
+    tl.atomic_add(grad_W_B_ptrs_out, grad_W_B_accum, mask=mask_n[None, :] & mask_d_out[:, None])
+
+    grad_W_C_ptrs_out = (
+        grad_W_C_ptr
+        + head_idx * stride_nh_wc
+        + offs_n[None, :] * stride_st_wc
+        + offs_d_out[:, None] * stride_d_wc
+    )
+    tl.atomic_add(grad_W_C_ptrs_out, grad_W_C_accum, mask=mask_n[None, :] & mask_d_out[:, None])
+
+    grad_W_dt_ptrs_out = grad_W_dt_ptr + head_idx * stride_nh_wdt + offs_d_out * stride_d_wdt
+    tl.atomic_add(grad_W_dt_ptrs_out, grad_W_dt_accum, mask=mask_d_out)
+
+    if HAS_DT_BIAS:
+        tl.atomic_add(grad_dt_bias_ptr + head_idx, grad_dt_bias_accum)
 
 
 @torch.library.custom_op("ds_jf::fused_2d_scan_op", mutates_args=())
@@ -738,7 +737,7 @@ def fused_2d_scan_op(
     BLOCK_W = max(16, triton.next_power_of_2(W))
     BLOCK_N = max(16, triton.next_power_of_2(state_dim))
     BLOCK_P = max(16, triton.next_power_of_2(head_dim))
-    BLOCK_D = 32
+    BLOCK_D = max(32, triton.next_power_of_2(inner_dim))
 
     grid = (batch_size, n_heads)
 
