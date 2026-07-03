@@ -27,7 +27,7 @@ def benchmark_training() -> None:
     model = DualSpaceJambaFlow(backbone=backbone, latent_channels=16).to(
         device, dtype=torch.bfloat16
     )
-    optimizer = bnb.optim.AdamW8bit  # pyright: ignore(model.parameters(), lr=1e-4)
+    optimizer = bnb.optim.AdamW8bit(model.parameters(), lr=1e-4)  # type: ignore
 
     x = torch.randn(
         batch_size, 16, latent_resolution, latent_resolution, device=device, dtype=torch.bfloat16

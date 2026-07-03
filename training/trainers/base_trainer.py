@@ -227,6 +227,11 @@ class BaseFlowTrainer:
                 logger.info("Graceful stop requested. Breaking epoch loop.")
                 break
 
+            if hasattr(self.optimizer, "set_micro_step"):
+                import typing
+
+                typing.cast(typing.Any, self.optimizer).set_micro_step(step_idx)
+
             losses = self._compute_step_loss(batch, model_dtype)
             loss = losses["total_loss"] / self.gradient_accumulation_steps
             loss.backward()

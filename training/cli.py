@@ -187,7 +187,14 @@ def main() -> None:
         if opt_type == "adamw_8bit" or opt_type == "adamw8bit":
             import bitsandbytes as bnb
 
-            optimizer = bnb.optim.AdamW8bit(pipeline.parameters(), lr=lr)  # type: ignore
+            from training.optim.overlapped import ThreadedOverlappedOptimizer
+
+            optimizer = ThreadedOverlappedOptimizer(
+                pipeline.parameters(),
+                bnb.optim.AdamW8bit,  # type: ignore
+                grad_accum_steps=grad_accum,
+                lr=lr,  # type: ignore
+            )
         else:
             optimizer = torch.optim.AdamW(pipeline.parameters(), lr=lr, foreach=True)
 
@@ -285,7 +292,7 @@ def main() -> None:
             save_checkpoint(
                 checkpoint_path,
                 pipeline,
-                optimizer,
+                optimizer,  # type: ignore
                 scheduler,
                 epoch + 1,
                 trainer.global_step,
@@ -546,7 +553,14 @@ def main() -> None:
         if opt_type == "adamw_8bit" or opt_type == "adamw8bit":
             import bitsandbytes as bnb
 
-            optimizer = bnb.optim.AdamW8bit(model.parameters(), lr=lr)  # type: ignore
+            from training.optim.overlapped import ThreadedOverlappedOptimizer
+
+            optimizer = ThreadedOverlappedOptimizer(
+                model.parameters(),
+                bnb.optim.AdamW8bit,  # type: ignore
+                grad_accum_steps=grad_accum,
+                lr=lr,  # type: ignore
+            )
         else:
             optimizer = torch.optim.AdamW(model.parameters(), lr=lr, foreach=True)
 
