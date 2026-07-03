@@ -271,6 +271,14 @@ class Jamba2DBlock(nn.Module):
         Returns:
             Tuple: (segmented blocks of shape (B * Num_Blocks, block_size^2, C), padded_H, padded_W)
         """
+        if x.is_cuda:
+            try:
+                from kernels.fused_layout import fused_block_segment
+
+                return fused_block_segment(x, h, w, self.block_size, self.shift_size)
+            except ImportError:
+                pass
+
         batch_size = x.shape[0]
         dim = x.shape[-1]
 
@@ -325,6 +333,23 @@ class Jamba2DBlock(nn.Module):
         Returns:
             Reassembled tensor of shape (B, H*W, C).
         """
+        if flat_blocks.is_cuda:
+            try:
+                from kernels.fused_layout import fused_block_assemble
+
+                return fused_block_assemble(
+                    flat_blocks,
+                    batch_size,
+                    h_padded,
+                    w_padded,
+                    h_orig,
+                    w_orig,
+                    self.block_size,
+                    self.shift_size,
+                )
+            except ImportError:
+                pass
+
         dim = flat_blocks.shape[-1]
         num_blocks_h = h_padded // self.block_size
         num_blocks_w = w_padded // self.block_size
@@ -806,7 +831,9 @@ class DualSpaceJambaFlow(nn.Module):
         self.patch_size = patch_size
 
         # Input projection: projects patches to dim
-        self.input_proj = nn.Linear(latent_channels * patch_size * patch_size, self.dim)
+        self.input_proj = nn.Conv2d(
+            latent_channels, self.dim, kernel_size=patch_size, stride=patch_size
+        )
 
         # Time embedding
         self.time_embed = TimeStepEmbedding(self.dim)
@@ -815,7 +842,9 @@ class DualSpaceJambaFlow(nn.Module):
         self.text_proj = nn.Linear(1024, self.dim)
 
         # Output projection: projects dim back to patches
-        self.output_proj = nn.Linear(self.dim, latent_channels * patch_size * patch_size)
+        self.output_proj = nn.ConvTranspose2d(
+            self.dim, latent_channels, kernel_size=patch_size, stride=patch_size
+        )
 
     def forward(
         self,
@@ -848,12 +877,9 @@ class DualSpaceJambaFlow(nn.Module):
 
         h_p, w_p = h // p, w // p
 
-        # Patchify: (B, C, H, W) -> (B, C, H/p, p, W/p, p) -> (B, H/p * W/p, C * p * p)
-        x_patched = x.view(b, c, h_p, p, w_p, p)
-        x_patched = x_patched.permute(0, 2, 4, 1, 3, 5).contiguous().view(b, h_p * w_p, c * p * p)
-
-        # 2. Project input to model dimension
-        x_proj = self.input_proj(x_patched)  # (B, H/p*W/p, dim)
+        # Patchify and project input to model dimension
+        x_proj = self.input_proj(x)  # (B, dim, H/p, W/p)
+        x_proj = x_proj.flatten(2).transpose(1, 2)  # (B, H/p*W/p, dim)
 
         # 3. Compute conditioning embedding
         # Time step embedding
@@ -878,10 +904,7 @@ class DualSpaceJambaFlow(nn.Module):
         )
 
         # 7. Output projection: project back to patches
-        out = self.output_proj(out)  # (B, H/p*W/p, C*p*p)
-
-        # Unpatchify: (B, H/p*W/p, C*p*p) -> (B, C, H, W)
-        out = out.view(b, h_p, w_p, c, p, p)
-        out = out.permute(0, 3, 1, 4, 2, 5).contiguous().view(b, c, h, w)
+        out = out.transpose(1, 2).view(b, self.dim, h_p, w_p)
+        out = self.output_proj(out)  # (B, C, H, W)
 
         return out, r_losses
