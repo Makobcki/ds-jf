@@ -46,7 +46,7 @@ Skip any step = lying, not verifying
 | CUDA compiles | Triton compilation command: exit 0 | `ruff` passing, Python syntax looks good |
 | Math bug fixed | Empirical target velocity test: passes | Formula changed, assumed fixed |
 | Math verified | TDD Red-Green cycle verified | Test passes once |
-| Subagent completed | Git diff shows PyTorch changes | Agent reports "success" |
+
 | Requirements met | Line-by-line tensor shape checklist | Tests passing |
 
 ## Red Flags - STOP
@@ -54,7 +54,7 @@ Skip any step = lying, not verifying
 - Using "should work mathematically", "probably converges", "seems to align"
 - Expressing satisfaction before verification ("Great!", "Perfect!", "Done!", etc.)
 - About to commit/push without running `check_project.sh`
-- Trusting ML subagent success reports blindly
+
 - Relying on partial verification (checking shape but ignoring `NaN` checks)
 - Thinking "just this once"
 - Tired and wanting work over
@@ -68,7 +68,7 @@ Skip any step = lying, not verifying
 | "I'm confident in the shapes" | Confidence ≠ empirical evidence |
 | "Just this once" | No exceptions in deep learning |
 | "ruff linter passed" | Linter ≠ PyTorch/CUDA compiler |
-| "Subagent said success" | Verify PyTorch diffs independently |
+
 | "I'm tired" | Exhaustion ≠ excuse |
 | "Partial check is enough" | Partial proves nothing when testing autograd |
 | "Different words so rule doesn't apply" | Spirit over letter |
@@ -99,11 +99,7 @@ Skip any step = lying, not verifying
 ❌ "Tests pass, ML phase complete"
 ```
 
-**Agent delegation:**
-```
-✅ Subagent reports success → Check `git diff` → Verify PyTorch changes → Report actual state
-❌ Trust subagent report
-```
+
 
 ## Why This Matters
 
@@ -122,7 +118,7 @@ From previous `ds-jf` failure memories:
 - ANY positive statement about work state
 - Committing, PR creation, task completion
 - Moving to next ML task
-- Delegating to ML subagents
+
 
 **Rule applies to:**
 - Exact phrases

@@ -17,7 +17,6 @@ Do not rely on generic software engineering heuristics. When assigned a task, id
 | :----------------------------- | :----------------------------------------------- | :---------------------------------------------------------------------------------------------------- |
 | **Bugs, OOMs, Loss Plateaus**  | `.agents/skills/systematic-debugging/`           | Teaches Empirical Math Verification, `git log` regression analysis, and tensor shape tracking.        |
 | **New Math, Kernels, Layers**  | `.agents/skills/test-driven-development/`        | Enforces writing naive PyTorch reference tests to prove mathematical equivalence before optimization. |
-| **Large Features & Epics**     | `.agents/skills/subagent-driven-development/`    | Explains how to dispatch specialized personas (e.g., _Flow Matching Architect_, _Triton Engineer_).   |
 | **Multi-step Architecture**    | `.agents/skills/writing-plans/`                  | Framework for documenting changes before coding to avoid breaking public APIs.                        |
 | **Refactoring & PR Readiness** | `.agents/skills/verification-before-completion/` | Final checklist ensuring `check_project.sh` passes and no VRAM leaks exist.                           |
 

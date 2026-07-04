@@ -89,7 +89,7 @@ def main():
         print("\nOptions:", file=sys.stderr)
         print("  --combine    Combine all diagrams into one SVG", file=sys.stderr)
         print("\nExample:", file=sys.stderr)
-        print("  python render_graphs.py ../subagent-driven-development", file=sys.stderr)
+        print("  python render_graphs.py ../some-skill", file=sys.stderr)
         sys.exit(1)
 
     skill_dir = Path(skill_dir_arg).resolve()
