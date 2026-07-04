@@ -836,8 +836,11 @@ class DualSpaceJambaFlow(nn.Module):
         self.text_proj = nn.Linear(1024, self.dim)
 
         # Output projection: projects dim back to patches
-        self.output_proj = nn.ConvTranspose2d(
-            self.dim, latent_channels, kernel_size=patch_size, stride=patch_size
+        self.output_proj = nn.Sequential(
+            nn.ConvTranspose2d(
+                self.dim, latent_channels, kernel_size=patch_size, stride=patch_size
+            ),
+            nn.Conv2d(latent_channels, latent_channels, kernel_size=3, padding=1),
         )
 
     def forward(
