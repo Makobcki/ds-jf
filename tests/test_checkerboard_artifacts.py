@@ -4,28 +4,29 @@ from models.backbones.decoder import LatentDecoder
 from models.backbones.jamba_2d import DualSpaceJambaFlow, Jamba2DBackbone
 
 
-def test_latent_decoder_avoids_checkerboard():
-    """Verify that LatentDecoder uses Upsample instead of ConvTranspose2d for spatial upscaling."""
+def test_latent_decoder_uses_smoothed_conv():
+    """Verify that LatentDecoder uses SmoothedConvTranspose2d to avoid checkerboards."""
     decoder = LatentDecoder(spatial_dim=16, base_dim=32, out_channels=3)
 
-    # Check if there are any ConvTranspose2d layers in the decoder sequence
-    has_conv_transpose = False
-    has_upsample = False
+    # Check if SmoothedConvTranspose2d is used
+    has_smoothed = False
+
+    # Also verify it accepts standard ConvTranspose2d state_dict
+    standard_conv = nn.ConvTranspose2d(32 * 4, 32 * 2, kernel_size=4, stride=2, padding=1)
 
     for module in decoder.modules():
-        if isinstance(module, nn.ConvTranspose2d):
-            has_conv_transpose = True
-        if isinstance(module, nn.Upsample):
-            has_upsample = True
+        if module.__class__.__name__ == "SmoothedConvTranspose2d":
+            has_smoothed = True
+            # Verify state dict compatibility
+            sd = standard_conv.state_dict()
+            if module.in_channels == 128:
+                module.load_state_dict(sd)  # Should not raise error
 
-    assert not has_conv_transpose, (
-        "LatentDecoder uses ConvTranspose2d, which causes checkerboard artifacts"
-    )
-    assert has_upsample, "LatentDecoder should use nn.Upsample for spatial upscaling"
+    assert has_smoothed, "LatentDecoder must use SmoothedConvTranspose2d to fix checkerboards"
 
 
-def test_dual_space_jamba_flow_smoothing():
-    """Verify that DualSpaceJambaFlow applies a smoothing Conv2d after patchification projection."""
+def test_dual_space_jamba_flow_smoothing_preserves_keys():
+    """Verify that DualSpaceJambaFlow uses SmoothedConvTranspose2d."""
     backbone = Jamba2DBackbone(
         dim=64,
         num_layers=1,
@@ -37,16 +38,10 @@ def test_dual_space_jamba_flow_smoothing():
     )
     model = DualSpaceJambaFlow(backbone=backbone, latent_channels=16, patch_size=2)
 
-    # Check that output_proj is a Sequential containing ConvTranspose2d followed by Conv2d
-    assert isinstance(model.output_proj, nn.Sequential), (
-        "output_proj should be nn.Sequential to include smoothing"
-    )
+    assert model.output_proj.__class__.__name__ == "SmoothedConvTranspose2d"
 
-    modules = list(model.output_proj.children())
-    assert len(modules) >= 2, "output_proj must have at least 2 layers (upsample + smooth)"
-    assert isinstance(modules[0], nn.ConvTranspose2d), (
-        "First layer should be ConvTranspose2d for patch expansion"
-    )
-    assert isinstance(modules[-1], nn.Conv2d), "Last layer must be Conv2d for boundary smoothing"
-    assert modules[-1].kernel_size == (3, 3), "Smoothing conv should have kernel_size 3"
-    assert modules[-1].padding == (1, 1), "Smoothing conv should have padding 1"
+    # Verify state dict keys match original ConvTranspose2d
+    sd = model.output_proj.state_dict()
+    assert "weight" in sd
+    assert "bias" in sd
+    assert len(sd) == 2

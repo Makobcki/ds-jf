@@ -1,7 +1,24 @@
 """Latent Decoder architecture for image reconstruction."""
 
+import typing
+
 import torch
 import torch.nn as nn
+
+
+class SmoothedConvTranspose2d(nn.ConvTranspose2d):
+    """ConvTranspose2d with built-in parameter-free smoothing.
+
+    Prevents checkerboard artifacts without altering state_dict keys,
+    maintaining compatibility with pre-trained checkpoints.
+    """
+
+    def forward(self, input: torch.Tensor, output_size: typing.Any = None) -> torch.Tensor:
+        out = super().forward(input, output_size)
+        # Apply parameter-free smoothing to mitigate checkerboard artifacts
+        return torch.nn.functional.avg_pool2d(
+            out, kernel_size=3, stride=1, padding=1, count_include_pad=False
+        )
 
 
 class LatentDecoder(nn.Module):
@@ -33,12 +50,10 @@ class LatentDecoder(nn.Module):
             nn.Conv2d(spatial_dim, base_dim * 4, kernel_size=3, padding=1),
             nn.SiLU(),
             # Upsample 2x
-            nn.Upsample(scale_factor=2.0, mode="nearest"),
-            nn.Conv2d(base_dim * 4, base_dim * 2, kernel_size=3, padding=1),
+            SmoothedConvTranspose2d(base_dim * 4, base_dim * 2, kernel_size=4, stride=2, padding=1),
             nn.SiLU(),
             # Upsample 4x
-            nn.Upsample(scale_factor=2.0, mode="nearest"),
-            nn.Conv2d(base_dim * 2, base_dim, kernel_size=3, padding=1),
+            SmoothedConvTranspose2d(base_dim * 2, base_dim, kernel_size=4, stride=2, padding=1),
             nn.SiLU(),
             nn.Conv2d(base_dim, out_channels, kernel_size=3, padding=1),
             nn.Tanh(),  # Project to [-1, 1] range
