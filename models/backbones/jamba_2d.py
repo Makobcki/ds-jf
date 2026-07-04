@@ -497,13 +497,8 @@ class Jamba2DBlock(nn.Module):
                 shift_c_in: torch.Tensor,
                 gate_c_in: torch.Tensor,
             ) -> torch.Tensor:
-                from kernels.fused_adaln import fused_adaln
-
-                if x_in.is_cuda:
-                    x_cross_mod = fused_adaln(x_in, scale_c_in, shift_c_in)
-                else:
-                    x_norm = torch.nn.functional.layer_norm(x_in, (x_in.shape[-1],))
-                    x_cross_mod = x_norm * (1 + scale_c_in) + shift_c_in
+                x_norm = torch.nn.functional.layer_norm(x_in, (x_in.shape[-1],))
+                x_cross_mod = x_norm * (1 + scale_c_in) + shift_c_in
                 cross_out = self.cross_attn(x_cross_mod, text_cond_in)
                 return gate_c_in * cross_out
 
