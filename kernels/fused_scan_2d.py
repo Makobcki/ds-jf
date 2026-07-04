@@ -7,698 +7,448 @@ import triton.language as tl
 
 
 @triton.jit
-def _fused_2d_scan_kernel(
-    x_ptr,
-    A_ptr,
-    W_B_ptr,
-    W_C_ptr,
-    W_dt_ptr,
-    dt_bias_ptr,
-    y_ptr,
-    H,
-    W,
-    state_dim,
-    head_dim,
-    inner_dim,
-    stride_b_x,
-    stride_h_x,
-    stride_w_x,
-    stride_d_x,
-    stride_nh_wb,
-    stride_st_wb,
-    stride_d_wb,
-    stride_nh_wc,
-    stride_st_wc,
-    stride_d_wc,
-    stride_nh_wdt,
-    stride_d_wdt,
-    stride_b_y,
-    stride_h_y,
-    stride_w_y,
-    stride_nh_y,
-    stride_hd_y,
-    BLOCK_H: tl.constexpr,
-    BLOCK_W: tl.constexpr,
-    BLOCK_N: tl.constexpr,
-    BLOCK_P: tl.constexpr,
-    BLOCK_D: tl.constexpr,
+def _fused_2d_scan_fwd_h_kernel(
+    x_ptr, A_ptr, W_B_ptr, W_C_ptr, W_dt_ptr, dt_bias_ptr, y_ptr,
+    H, W, state_dim, head_dim, inner_dim,
+    stride_b_x, stride_h_x, stride_w_x, stride_d_x,
+    stride_nh_wb, stride_st_wb, stride_d_wb,
+    stride_nh_wc, stride_st_wc, stride_d_wc,
+    stride_nh_wdt, stride_d_wdt,
+    stride_b_y, stride_h_y, stride_w_y, stride_nh_y, stride_hd_y,
+    BLOCK_H: tl.constexpr, BLOCK_W: tl.constexpr,
+    BLOCK_N: tl.constexpr, BLOCK_P: tl.constexpr, BLOCK_D: tl.constexpr,
     HAS_DT_BIAS: tl.constexpr,
 ):
     batch_idx = tl.program_id(0)
     head_idx = tl.program_id(1)
+    h = tl.program_id(2)
 
     A_val = tl.load(A_ptr + head_idx).to(tl.float32)
     A_neg = -tl.exp(A_val)
 
     offs_n = tl.arange(0, BLOCK_N)
     offs_p = tl.arange(0, BLOCK_P)
-
     mask_n = offs_n < state_dim
     mask_p = offs_p < head_dim
 
     x_base = x_ptr + batch_idx * stride_b_x
     y_base = y_ptr + batch_idx * stride_b_y + head_idx * stride_nh_y
-
     dt_bias = tl.load(dt_bias_ptr + head_idx).to(tl.float32) if HAS_DT_BIAS else 0.0
 
-    # Horizontal pass
-    for h in range(H):
-        offs_w = tl.arange(0, BLOCK_W)
-        mask_w = offs_w < W
+    offs_w = tl.arange(0, BLOCK_W)
+    mask_w = offs_w < W
 
-        B = tl.zeros((BLOCK_W, BLOCK_N), dtype=tl.float32)
-        C = tl.zeros((BLOCK_W, BLOCK_N), dtype=tl.float32)
-        dt = tl.zeros((BLOCK_W,), dtype=tl.float32)
+    B = tl.zeros((BLOCK_W, BLOCK_N), dtype=tl.float32)
+    C = tl.zeros((BLOCK_W, BLOCK_N), dtype=tl.float32)
+    dt = tl.zeros((BLOCK_W,), dtype=tl.float32)
 
-        for d_base in range(0, inner_dim, BLOCK_D):
-            offs_d = d_base + tl.arange(0, BLOCK_D)
-            mask_d = offs_d < inner_dim
+    for d_base in range(0, inner_dim, BLOCK_D):
+        offs_d = d_base + tl.arange(0, BLOCK_D)
+        mask_d = offs_d < inner_dim
 
-            x_ptrs_proj = (
-                x_base
-                + h * stride_h_x
-                + offs_w[:, None] * stride_w_x
-                + offs_d[None, :] * stride_d_x
-            )
-            x_proj = tl.load(x_ptrs_proj, mask=mask_w[:, None] & mask_d[None, :], other=0.0).to(
-                tl.float32
-            )
+        x_ptrs_proj = x_base + h * stride_h_x + offs_w[:, None] * stride_w_x + offs_d[None, :] * stride_d_x
+        x_proj = tl.load(x_ptrs_proj, mask=mask_w[:, None] & mask_d[None, :], other=0.0).to(tl.float32)
 
-            W_B_ptrs = (
-                W_B_ptr
-                + head_idx * stride_nh_wb
-                + offs_n[None, :] * stride_st_wb
-                + offs_d[:, None] * stride_d_wb
-            )
-            W_B = tl.load(W_B_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(
-                tl.float32
-            )
+        W_B_ptrs = W_B_ptr + head_idx * stride_nh_wb + offs_n[None, :] * stride_st_wb + offs_d[:, None] * stride_d_wb
+        W_B = tl.load(W_B_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
 
-            W_C_ptrs = (
-                W_C_ptr
-                + head_idx * stride_nh_wc
-                + offs_n[None, :] * stride_st_wc
-                + offs_d[:, None] * stride_d_wc
-            )
-            W_C = tl.load(W_C_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(
-                tl.float32
-            )
+        W_C_ptrs = W_C_ptr + head_idx * stride_nh_wc + offs_n[None, :] * stride_st_wc + offs_d[:, None] * stride_d_wc
+        W_C = tl.load(W_C_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
 
-            W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
-            W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
+        W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
+        W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
 
-            B += tl.dot(x_proj, W_B, allow_tf32=True)
-            C += tl.dot(x_proj, W_C, allow_tf32=True)
-            dt += tl.sum(x_proj * W_dt[None, :], axis=1)
+        B += tl.dot(x_proj, W_B, allow_tf32=True)
+        C += tl.dot(x_proj, W_C, allow_tf32=True)
+        dt += tl.sum(x_proj * W_dt[None, :], axis=1)
 
-        dt += dt_bias
+    dt += dt_bias
 
-        x_ssm_ptrs = (
-            x_base
-            + h * stride_h_x
-            + offs_w[:, None] * stride_w_x
-            + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
-        )
-        x = tl.load(x_ssm_ptrs, mask=mask_w[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
+    x_ssm_ptrs = x_base + h * stride_h_x + offs_w[:, None] * stride_w_x + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    x = tl.load(x_ssm_ptrs, mask=mask_w[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
 
-        dt_soft = tl.where(dt > 20.0, dt, tl.log(1.0 + tl.exp(dt)))
-        dA = dt_soft * A_neg
-        dB = B * dt_soft[:, None]
+    dt_soft = tl.where(dt > 20.0, dt, tl.log(1.0 + tl.exp(dt)))
+    dA = dt_soft * A_neg
+    dB = B * dt_soft[:, None]
 
-        dA_cumsum = tl.cumsum(dA, axis=0)
-        mask = tl.exp(dA_cumsum[:, None] - dA_cumsum[None, :])
-        idx = tl.arange(0, BLOCK_W)
-        mask_fwd = tl.where(idx[:, None] >= idx[None, :], mask, 0.0)
+    dA_cumsum = tl.cumsum(dA, axis=0)
+    mask = tl.exp(dA_cumsum[:, None] - dA_cumsum[None, :])
+    idx = tl.arange(0, BLOCK_W)
+    mask_fwd = tl.where(idx[:, None] >= idx[None, :], mask, 0.0)
 
-        CB = tl.dot(C, tl.trans(dB), allow_tf32=True)
-        y_fwd = tl.dot(mask_fwd * CB, x, allow_tf32=True)
+    CB = tl.dot(C, tl.trans(dB), allow_tf32=True)
+    y_fwd = tl.dot(mask_fwd * CB, x, allow_tf32=True)
 
-        mask_bwd = tl.exp(dA_cumsum[None, :] - dA_cumsum[:, None])
-        mask_bwd = tl.where(idx[:, None] <= idx[None, :], mask_bwd, 0.0)
-        y_bwd = tl.dot(mask_bwd * CB, x, allow_tf32=True)
+    mask_bwd = tl.exp(dA_cumsum[None, :] - dA_cumsum[:, None])
+    mask_bwd = tl.where(idx[:, None] <= idx[None, :], mask_bwd, 0.0)
+    y_bwd = tl.dot(mask_bwd * CB, x, allow_tf32=True)
 
-        y_h = y_fwd + y_bwd
+    y_h = y_fwd + y_bwd
 
-        y_ptrs = (
-            y_base + h * stride_h_y + offs_w[:, None] * stride_w_y + offs_p[None, :] * stride_hd_y
-        )
-        tl.store(y_ptrs, y_h, mask=mask_w[:, None] & mask_p[None, :])
-
-    # Vertical pass
-    for w in range(W):
-        offs_h = tl.arange(0, BLOCK_H)
-        mask_h = offs_h < H
-
-        B = tl.zeros((BLOCK_H, BLOCK_N), dtype=tl.float32)
-        C = tl.zeros((BLOCK_H, BLOCK_N), dtype=tl.float32)
-        dt = tl.zeros((BLOCK_H,), dtype=tl.float32)
-
-        for d_base in range(0, inner_dim, BLOCK_D):
-            offs_d = d_base + tl.arange(0, BLOCK_D)
-            mask_d = offs_d < inner_dim
-
-            x_ptrs_proj = (
-                x_base
-                + offs_h[:, None] * stride_h_x
-                + w * stride_w_x
-                + offs_d[None, :] * stride_d_x
-            )
-            x_proj = tl.load(x_ptrs_proj, mask=mask_h[:, None] & mask_d[None, :], other=0.0).to(
-                tl.float32
-            )
-
-            W_B_ptrs = (
-                W_B_ptr
-                + head_idx * stride_nh_wb
-                + offs_n[None, :] * stride_st_wb
-                + offs_d[:, None] * stride_d_wb
-            )
-            W_B = tl.load(W_B_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(
-                tl.float32
-            )
-
-            W_C_ptrs = (
-                W_C_ptr
-                + head_idx * stride_nh_wc
-                + offs_n[None, :] * stride_st_wc
-                + offs_d[:, None] * stride_d_wc
-            )
-            W_C = tl.load(W_C_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(
-                tl.float32
-            )
-
-            W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
-            W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
-
-            B += tl.dot(x_proj, W_B, allow_tf32=True)
-            C += tl.dot(x_proj, W_C, allow_tf32=True)
-            dt += tl.sum(x_proj * W_dt[None, :], axis=1)
-
-        dt += dt_bias
-
-        x_ssm_ptrs = (
-            x_base
-            + offs_h[:, None] * stride_h_x
-            + w * stride_w_x
-            + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
-        )
-        x = tl.load(x_ssm_ptrs, mask=mask_h[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
-
-        dt_soft = tl.where(dt > 20.0, dt, tl.log(1.0 + tl.exp(dt)))
-        dA = dt_soft * A_neg
-        dB = B * dt_soft[:, None]
-
-        dA_cumsum = tl.cumsum(dA, axis=0)
-        mask = tl.exp(dA_cumsum[:, None] - dA_cumsum[None, :])
-        idx = tl.arange(0, BLOCK_H)
-        mask_dn = tl.where(idx[:, None] >= idx[None, :], mask, 0.0)
-
-        CB = tl.dot(C, tl.trans(dB), allow_tf32=True)
-        y_dn = tl.dot(mask_dn * CB, x, allow_tf32=True)
-
-        mask_up = tl.exp(dA_cumsum[None, :] - dA_cumsum[:, None])
-        mask_up = tl.where(idx[:, None] <= idx[None, :], mask_up, 0.0)
-        y_up = tl.dot(mask_up * CB, x, allow_tf32=True)
-
-        y_v = y_dn + y_up
-
-        y_ptrs = (
-            y_base + offs_h[:, None] * stride_h_y + w * stride_w_y + offs_p[None, :] * stride_hd_y
-        )
-        y_prev = tl.load(y_ptrs, mask=mask_h[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
-        tl.store(y_ptrs, y_prev + y_v, mask=mask_h[:, None] & mask_p[None, :])
-
+    y_ptrs = y_base + h * stride_h_y + offs_w[:, None] * stride_w_y + offs_p[None, :] * stride_hd_y
+    tl.atomic_add(y_ptrs, y_h, mask=mask_w[:, None] & mask_p[None, :])
 
 @triton.jit
-def _fused_2d_scan_bwd_kernel(
-    x_ptr,
-    A_ptr,
-    W_B_ptr,
-    W_C_ptr,
-    W_dt_ptr,
-    dt_bias_ptr,
-    grad_y_ptr,
-    grad_x_ptr,
-    grad_A_ptr,
-    grad_B_out_ptr,
-    grad_C_out_ptr,
-    grad_dt_out_ptr,
-    grad_dt_bias_ptr,
-    H,
-    W,
-    state_dim,
-    head_dim,
-    inner_dim,
-    stride_b_x,
-    stride_h_x,
-    stride_w_x,
-    stride_d_x,
-    stride_nh_wb,
-    stride_st_wb,
-    stride_d_wb,
-    stride_nh_wc,
-    stride_st_wc,
-    stride_d_wc,
-    stride_nh_wdt,
-    stride_d_wdt,
-    stride_b_y,
-    stride_h_y,
-    stride_w_y,
-    stride_nh_y,
-    stride_hd_y,
-    stride_b_gb,
-    stride_h_gb,
-    stride_w_gb,
-    stride_nh_gb,
-    stride_st_gb,
-    BLOCK_H: tl.constexpr,
-    BLOCK_W: tl.constexpr,
-    BLOCK_N: tl.constexpr,
-    BLOCK_P: tl.constexpr,
-    BLOCK_D: tl.constexpr,
+def _fused_2d_scan_fwd_v_kernel(
+    x_ptr, A_ptr, W_B_ptr, W_C_ptr, W_dt_ptr, dt_bias_ptr, y_ptr,
+    H, W, state_dim, head_dim, inner_dim,
+    stride_b_x, stride_h_x, stride_w_x, stride_d_x,
+    stride_nh_wb, stride_st_wb, stride_d_wb,
+    stride_nh_wc, stride_st_wc, stride_d_wc,
+    stride_nh_wdt, stride_d_wdt,
+    stride_b_y, stride_h_y, stride_w_y, stride_nh_y, stride_hd_y,
+    BLOCK_H: tl.constexpr, BLOCK_W: tl.constexpr,
+    BLOCK_N: tl.constexpr, BLOCK_P: tl.constexpr, BLOCK_D: tl.constexpr,
     HAS_DT_BIAS: tl.constexpr,
 ):
     batch_idx = tl.program_id(0)
     head_idx = tl.program_id(1)
+    w = tl.program_id(2)
 
     A_val = tl.load(A_ptr + head_idx).to(tl.float32)
     A_neg = -tl.exp(A_val)
 
     offs_n = tl.arange(0, BLOCK_N)
     offs_p = tl.arange(0, BLOCK_P)
+    mask_n = offs_n < state_dim
+    mask_p = offs_p < head_dim
 
+    x_base = x_ptr + batch_idx * stride_b_x
+    y_base = y_ptr + batch_idx * stride_b_y + head_idx * stride_nh_y
+    dt_bias = tl.load(dt_bias_ptr + head_idx).to(tl.float32) if HAS_DT_BIAS else 0.0
+
+    offs_h = tl.arange(0, BLOCK_H)
+    mask_h = offs_h < H
+
+    B = tl.zeros((BLOCK_H, BLOCK_N), dtype=tl.float32)
+    C = tl.zeros((BLOCK_H, BLOCK_N), dtype=tl.float32)
+    dt = tl.zeros((BLOCK_H,), dtype=tl.float32)
+
+    for d_base in range(0, inner_dim, BLOCK_D):
+        offs_d = d_base + tl.arange(0, BLOCK_D)
+        mask_d = offs_d < inner_dim
+
+        x_ptrs_proj = x_base + offs_h[:, None] * stride_h_x + w * stride_w_x + offs_d[None, :] * stride_d_x
+        x_proj = tl.load(x_ptrs_proj, mask=mask_h[:, None] & mask_d[None, :], other=0.0).to(tl.float32)
+
+        W_B_ptrs = W_B_ptr + head_idx * stride_nh_wb + offs_n[None, :] * stride_st_wb + offs_d[:, None] * stride_d_wb
+        W_B = tl.load(W_B_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
+
+        W_C_ptrs = W_C_ptr + head_idx * stride_nh_wc + offs_n[None, :] * stride_st_wc + offs_d[:, None] * stride_d_wc
+        W_C = tl.load(W_C_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
+
+        W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
+        W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
+
+        B += tl.dot(x_proj, W_B, allow_tf32=True)
+        C += tl.dot(x_proj, W_C, allow_tf32=True)
+        dt += tl.sum(x_proj * W_dt[None, :], axis=1)
+
+    dt += dt_bias
+
+    x_ssm_ptrs = x_base + offs_h[:, None] * stride_h_x + w * stride_w_x + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    x = tl.load(x_ssm_ptrs, mask=mask_h[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
+
+    dt_soft = tl.where(dt > 20.0, dt, tl.log(1.0 + tl.exp(dt)))
+    dA = dt_soft * A_neg
+    dB = B * dt_soft[:, None]
+
+    dA_cumsum = tl.cumsum(dA, axis=0)
+    mask = tl.exp(dA_cumsum[:, None] - dA_cumsum[None, :])
+    idx = tl.arange(0, BLOCK_H)
+    mask_dn = tl.where(idx[:, None] >= idx[None, :], mask, 0.0)
+
+    CB = tl.dot(C, tl.trans(dB), allow_tf32=True)
+    y_dn = tl.dot(mask_dn * CB, x, allow_tf32=True)
+
+    mask_up = tl.exp(dA_cumsum[None, :] - dA_cumsum[:, None])
+    mask_up = tl.where(idx[:, None] <= idx[None, :], mask_up, 0.0)
+    y_up = tl.dot(mask_up * CB, x, allow_tf32=True)
+
+    y_v = y_dn + y_up
+
+    y_ptrs = y_base + offs_h[:, None] * stride_h_y + w * stride_w_y + offs_p[None, :] * stride_hd_y
+    tl.atomic_add(y_ptrs, y_v, mask=mask_h[:, None] & mask_p[None, :])
+
+@triton.jit
+def _fused_2d_scan_bwd_h_kernel(
+    x_ptr, A_ptr, W_B_ptr, W_C_ptr, W_dt_ptr, dt_bias_ptr,
+    grad_y_ptr, grad_x_ptr, grad_A_ptr, grad_B_out_ptr, grad_C_out_ptr, grad_dt_out_ptr, grad_dt_bias_ptr,
+    H, W, state_dim, head_dim, inner_dim,
+    stride_b_x, stride_h_x, stride_w_x, stride_d_x,
+    stride_nh_wb, stride_st_wb, stride_d_wb,
+    stride_nh_wc, stride_st_wc, stride_d_wc,
+    stride_nh_wdt, stride_d_wdt,
+    stride_b_y, stride_h_y, stride_w_y, stride_nh_y, stride_hd_y,
+    stride_b_gb, stride_h_gb, stride_w_gb, stride_nh_gb, stride_st_gb,
+    BLOCK_H: tl.constexpr, BLOCK_W: tl.constexpr,
+    BLOCK_N: tl.constexpr, BLOCK_P: tl.constexpr, BLOCK_D: tl.constexpr,
+    HAS_DT_BIAS: tl.constexpr,
+):
+    batch_idx = tl.program_id(0)
+    head_idx = tl.program_id(1)
+    h = tl.program_id(2)
+
+    A_val = tl.load(A_ptr + head_idx).to(tl.float32)
+    A_neg = -tl.exp(A_val)
+
+    offs_n = tl.arange(0, BLOCK_N)
+    offs_p = tl.arange(0, BLOCK_P)
     mask_n = offs_n < state_dim
     mask_p = offs_p < head_dim
 
     x_base = x_ptr + batch_idx * stride_b_x
     grad_y_base = grad_y_ptr + batch_idx * stride_b_y + head_idx * stride_nh_y
     grad_x_base = grad_x_ptr + batch_idx * stride_b_x
-
     dt_bias = tl.load(dt_bias_ptr + head_idx).to(tl.float32) if HAS_DT_BIAS else 0.0
 
-    grad_A_accum = 0.0
-
-    # Horizontal pass
-    for h in range(H):
-        offs_w = tl.arange(0, BLOCK_W)
-        mask_w = offs_w < W
-
-        B = tl.zeros((BLOCK_W, BLOCK_N), dtype=tl.float32)
-        C = tl.zeros((BLOCK_W, BLOCK_N), dtype=tl.float32)
-        dt = tl.zeros((BLOCK_W,), dtype=tl.float32)
-
-        for d_base in range(0, inner_dim, BLOCK_D):
-            offs_d = d_base + tl.arange(0, BLOCK_D)
-            mask_d = offs_d < inner_dim
-
-            x_ptrs_proj = (
-                x_base
-                + h * stride_h_x
-                + offs_w[:, None] * stride_w_x
-                + offs_d[None, :] * stride_d_x
-            )
-            x_proj = tl.load(x_ptrs_proj, mask=mask_w[:, None] & mask_d[None, :], other=0.0).to(
-                tl.float32
-            )
-
-            W_B_ptrs = (
-                W_B_ptr
-                + head_idx * stride_nh_wb
-                + offs_n[None, :] * stride_st_wb
-                + offs_d[:, None] * stride_d_wb
-            )
-            W_B = tl.load(W_B_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(
-                tl.float32
-            )
-
-            W_C_ptrs = (
-                W_C_ptr
-                + head_idx * stride_nh_wc
-                + offs_n[None, :] * stride_st_wc
-                + offs_d[:, None] * stride_d_wc
-            )
-            W_C = tl.load(W_C_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(
-                tl.float32
-            )
-
-            W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
-            W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
-
-            B += tl.dot(x_proj, W_B, allow_tf32=True)
-            C += tl.dot(x_proj, W_C, allow_tf32=True)
-            dt += tl.sum(x_proj * W_dt[None, :], axis=1)
-
-        dt += dt_bias
-
-        x_ssm_ptrs = (
-            x_base
-            + h * stride_h_x
-            + offs_w[:, None] * stride_w_x
-            + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
-        )
-        x = tl.load(x_ssm_ptrs, mask=mask_w[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
-
-        grad_y_ptrs = (
-            grad_y_base
-            + h * stride_h_y
-            + offs_w[:, None] * stride_w_y
-            + offs_p[None, :] * stride_hd_y
-        )
-        grad_y = tl.load(grad_y_ptrs, mask=mask_w[:, None] & mask_p[None, :], other=0.0).to(
-            tl.float32
-        )
-
-        dt_soft = tl.where(dt > 20.0, dt, tl.log(1.0 + tl.exp(dt)))
-        dt_soft_grad = 1.0 / (1.0 + tl.exp(-dt))
-
-        dA = dt_soft * A_neg
-        dB = B * dt_soft[:, None]
-
-        dA_cumsum = tl.cumsum(dA, axis=0)
-        idx = tl.arange(0, BLOCK_W)
-
-        mask = tl.exp(dA_cumsum[:, None] - dA_cumsum[None, :])
-        mask_fwd = tl.where(idx[:, None] >= idx[None, :], mask, 0.0)
-
-        mask_bwd = tl.exp(dA_cumsum[None, :] - dA_cumsum[:, None])
-        mask_bwd = tl.where(idx[:, None] <= idx[None, :], mask_bwd, 0.0)
-
-        CB = tl.dot(C, tl.trans(dB), allow_tf32=True)
-
-        Attn_fwd = mask_fwd * CB
-        Attn_bwd = mask_bwd * CB
-
-        grad_x_fwd = tl.dot(tl.trans(Attn_fwd), grad_y, allow_tf32=True)
-        grad_x_bwd = tl.dot(tl.trans(Attn_bwd), grad_y, allow_tf32=True)
-        grad_x_ssm = grad_x_fwd + grad_x_bwd
-
-        grad_Attn = tl.dot(grad_y, tl.trans(x), allow_tf32=True)
-
-        grad_CB_fwd = grad_Attn * mask_fwd
-        grad_CB_bwd = grad_Attn * mask_bwd
-        grad_CB = grad_CB_fwd + grad_CB_bwd
-
-        grad_C = tl.dot(grad_CB, dB, allow_tf32=True)
-        grad_dB = tl.dot(tl.trans(grad_CB), C, allow_tf32=True)
-
-        grad_B = grad_dB * dt_soft[:, None]
-        grad_dt_soft = tl.sum(grad_dB * B, axis=1)
-
-        grad_mask_fwd_term = grad_Attn * CB * mask_fwd
-        grad_mask_bwd_term = grad_Attn * CB * mask_bwd
-
-        grad_dA_cumsum_fwd_pass = tl.sum(grad_mask_fwd_term, axis=1) - tl.sum(
-            grad_mask_fwd_term, axis=0
-        )
-        grad_dA_cumsum_bwd_pass = -tl.sum(grad_mask_bwd_term, axis=1) + tl.sum(
-            grad_mask_bwd_term, axis=0
-        )
-
-        grad_dA_cumsum = grad_dA_cumsum_fwd_pass + grad_dA_cumsum_bwd_pass
-
-        grad_dA_cumsum_total = tl.sum(grad_dA_cumsum, axis=0)
-        grad_dA_cumsum_fwd = tl.cumsum(grad_dA_cumsum, axis=0)
-        grad_dA = grad_dA_cumsum_total - grad_dA_cumsum_fwd + grad_dA_cumsum
-
-        grad_dt_soft += grad_dA * A_neg
-        grad_A_accum += tl.sum(grad_dA * dt_soft, axis=0) * A_neg
-
-        grad_dt = grad_dt_soft * dt_soft_grad
-
-        grad_B_ptrs = (
-            grad_B_out_ptr
-            + batch_idx * stride_b_gb
-            + h * stride_h_gb
-            + offs_w[:, None] * stride_w_gb
-            + head_idx * stride_nh_gb
-            + offs_n[None, :] * stride_st_gb
-        )
-        tl.store(grad_B_ptrs, grad_B, mask=mask_w[:, None] & mask_n[None, :])
-
-        grad_C_ptrs = (
-            grad_C_out_ptr
-            + batch_idx * stride_b_gb
-            + h * stride_h_gb
-            + offs_w[:, None] * stride_w_gb
-            + head_idx * stride_nh_gb
-            + offs_n[None, :] * stride_st_gb
-        )
-        tl.store(grad_C_ptrs, grad_C, mask=mask_w[:, None] & mask_n[None, :])
-
-        # We can't access tensor shape in Triton. We must compute the exact stride manually
-        # stride_b_gdt = n_heads * H * W
-        stride_b_gdt = (
-            W_B_ptr.shape[0] * H * W
-        )  # This might fail in Triton if shape[0] is not allowed. Let's pass it!
-        # Actually, W_B_ptr is just a pointer, it does NOT have .shape in Triton kernel!
-        # So I will compute stride_b_gdt inside _fused_2d_scan_backward and pass it, but wait!
-        # I can just pass stride_b_gdt, stride_nh_gdt, etc.
-        # But wait, grad_dt_out shape is (B, n_heads, H, W).
-        # We can just compute it!
-        # n_heads = stride_b_y / stride_h_y ? No.
-        # n_heads is passed via grid!
-        # head_idx = tl.program_id(1). We don't have n_heads as argument.
-        # We can just calculate the offset!
-        # Since grad_dt_out has same spatial dimensions, we can use a simpler index:
-        # flat_idx = batch_idx * (grid_dim_y * H * W) + head_idx * (H * W) + h * W + offs_w
-        # Wait, grid_dim_y is tl.num_programs(1) !
-        n_heads = tl.num_programs(1)
-        stride_b_gdt = n_heads * H * W
-        stride_nh_gdt = H * W
-        stride_h_gdt = W
-        grad_dt_ptrs = (
-            grad_dt_out_ptr
-            + batch_idx * stride_b_gdt
-            + head_idx * stride_nh_gdt
-            + h * stride_h_gdt
-            + offs_w
-        )
-        tl.store(grad_dt_ptrs, grad_dt, mask=mask_w)
-
-        if HAS_DT_BIAS:
-            tl.atomic_add(grad_dt_bias_ptr + head_idx, tl.sum(grad_dt, axis=0))
-
-        grad_x_ssm_ptrs = (
-            grad_x_base
-            + h * stride_h_x
-            + offs_w[:, None] * stride_w_x
-            + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
-        )
-        tl.atomic_add(grad_x_ssm_ptrs, grad_x_ssm, mask=mask_w[:, None] & mask_p[None, :])
-
-    # Vertical pass
-    for w in range(W):
-        offs_h = tl.arange(0, BLOCK_H)
-        mask_h = offs_h < H
-
-        B = tl.zeros((BLOCK_H, BLOCK_N), dtype=tl.float32)
-        C = tl.zeros((BLOCK_H, BLOCK_N), dtype=tl.float32)
-        dt = tl.zeros((BLOCK_H,), dtype=tl.float32)
-
-        for d_base in range(0, inner_dim, BLOCK_D):
-            offs_d = d_base + tl.arange(0, BLOCK_D)
-            mask_d = offs_d < inner_dim
-
-            x_ptrs_proj = (
-                x_base
-                + offs_h[:, None] * stride_h_x
-                + w * stride_w_x
-                + offs_d[None, :] * stride_d_x
-            )
-            x_proj = tl.load(x_ptrs_proj, mask=mask_h[:, None] & mask_d[None, :], other=0.0).to(
-                tl.float32
-            )
-
-            W_B_ptrs = (
-                W_B_ptr
-                + head_idx * stride_nh_wb
-                + offs_n[None, :] * stride_st_wb
-                + offs_d[:, None] * stride_d_wb
-            )
-            W_B = tl.load(W_B_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(
-                tl.float32
-            )
-
-            W_C_ptrs = (
-                W_C_ptr
-                + head_idx * stride_nh_wc
-                + offs_n[None, :] * stride_st_wc
-                + offs_d[:, None] * stride_d_wc
-            )
-            W_C = tl.load(W_C_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(
-                tl.float32
-            )
-
-            W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
-            W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
-
-            B += tl.dot(x_proj, W_B, allow_tf32=True)
-            C += tl.dot(x_proj, W_C, allow_tf32=True)
-            dt += tl.sum(x_proj * W_dt[None, :], axis=1)
-
-        dt += dt_bias
-
-        x_ssm_ptrs = (
-            x_base
-            + offs_h[:, None] * stride_h_x
-            + w * stride_w_x
-            + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
-        )
-        x = tl.load(x_ssm_ptrs, mask=mask_h[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
-
-        grad_y_ptrs = (
-            grad_y_base
-            + offs_h[:, None] * stride_h_y
-            + w * stride_w_y
-            + offs_p[None, :] * stride_hd_y
-        )
-        grad_y = tl.load(grad_y_ptrs, mask=mask_h[:, None] & mask_p[None, :], other=0.0).to(
-            tl.float32
-        )
-
-        dt_soft = tl.where(dt > 20.0, dt, tl.log(1.0 + tl.exp(dt)))
-        dt_soft_grad = 1.0 / (1.0 + tl.exp(-dt))
-
-        dA = dt_soft * A_neg
-        dB = B * dt_soft[:, None]
-
-        dA_cumsum = tl.cumsum(dA, axis=0)
-        idx = tl.arange(0, BLOCK_H)
-
-        mask = tl.exp(dA_cumsum[:, None] - dA_cumsum[None, :])
-        mask_dn = tl.where(idx[:, None] >= idx[None, :], mask, 0.0)
-
-        mask_up = tl.exp(dA_cumsum[None, :] - dA_cumsum[:, None])
-        mask_up = tl.where(idx[:, None] <= idx[None, :], mask_up, 0.0)
-
-        CB = tl.dot(C, tl.trans(dB), allow_tf32=True)
-
-        Attn_dn = mask_dn * CB
-        Attn_up = mask_up * CB
-
-        grad_x_dn = tl.dot(tl.trans(Attn_dn), grad_y, allow_tf32=True)
-        grad_x_up = tl.dot(tl.trans(Attn_up), grad_y, allow_tf32=True)
-        grad_x_ssm = grad_x_dn + grad_x_up
-
-        grad_Attn = tl.dot(grad_y, tl.trans(x), allow_tf32=True)
-
-        grad_CB_dn = grad_Attn * mask_dn
-        grad_CB_up = grad_Attn * mask_up
-        grad_CB = grad_CB_dn + grad_CB_up
-
-        grad_C = tl.dot(grad_CB, dB, allow_tf32=True)
-        grad_dB = tl.dot(tl.trans(grad_CB), C, allow_tf32=True)
-
-        grad_B = grad_dB * dt_soft[:, None]
-        grad_dt_soft = tl.sum(grad_dB * B, axis=1)
-
-        grad_mask_dn_term = grad_Attn * CB * mask_dn
-        grad_mask_up_term = grad_Attn * CB * mask_up
-
-        grad_dA_cumsum_dn_pass = tl.sum(grad_mask_dn_term, axis=1) - tl.sum(
-            grad_mask_dn_term, axis=0
-        )
-        grad_dA_cumsum_up_pass = -tl.sum(grad_mask_up_term, axis=1) + tl.sum(
-            grad_mask_up_term, axis=0
-        )
-
-        grad_dA_cumsum = grad_dA_cumsum_dn_pass + grad_dA_cumsum_up_pass
-
-        grad_dA_cumsum_total = tl.sum(grad_dA_cumsum, axis=0)
-        grad_dA_cumsum_fwd = tl.cumsum(grad_dA_cumsum, axis=0)
-        grad_dA = grad_dA_cumsum_total - grad_dA_cumsum_fwd + grad_dA_cumsum
-
-        grad_dt_soft += grad_dA * A_neg
-        grad_A_accum += tl.sum(grad_dA * dt_soft, axis=0) * A_neg
-
-        grad_dt = grad_dt_soft * dt_soft_grad
-
-        for d_base in range(0, inner_dim, BLOCK_D):
-            offs_d = d_base + tl.arange(0, BLOCK_D)
-            mask_d = offs_d < inner_dim
-
-            x_ptrs_proj = (
-                x_base
-                + offs_h[:, None] * stride_h_x
-                + w * stride_w_x
-                + offs_d[None, :] * stride_d_x
-            )
-            x_proj = tl.load(x_ptrs_proj, mask=mask_h[:, None] & mask_d[None, :], other=0.0).to(
-                tl.float32
-            )
-
-            W_B_ptrs = (
-                W_B_ptr
-                + head_idx * stride_nh_wb
-                + offs_n[None, :] * stride_st_wb
-                + offs_d[:, None] * stride_d_wb
-            )
-            W_B = tl.load(W_B_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(
-                tl.float32
-            )
-
-            W_C_ptrs = (
-                W_C_ptr
-                + head_idx * stride_nh_wc
-                + offs_n[None, :] * stride_st_wc
-                + offs_d[:, None] * stride_d_wc
-            )
-            W_C = tl.load(W_C_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(
-                tl.float32
-            )
-
-            W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
-            W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
-
-            grad_B_ptrs = (
-                grad_B_out_ptr
-                + batch_idx * stride_b_gb
-                + offs_h[:, None] * stride_h_gb
-                + w * stride_w_gb
-                + head_idx * stride_nh_gb
-                + offs_n[None, :] * stride_st_gb
-            )
-            prev_grad_B = tl.load(grad_B_ptrs, mask=mask_h[:, None] & mask_n[None, :])
-            tl.store(grad_B_ptrs, prev_grad_B + grad_B, mask=mask_h[:, None] & mask_n[None, :])
-
-            grad_C_ptrs = (
-                grad_C_out_ptr
-                + batch_idx * stride_b_gb
-                + offs_h[:, None] * stride_h_gb
-                + w * stride_w_gb
-                + head_idx * stride_nh_gb
-                + offs_n[None, :] * stride_st_gb
-            )
-            prev_grad_C = tl.load(grad_C_ptrs, mask=mask_h[:, None] & mask_n[None, :])
-            tl.store(grad_C_ptrs, prev_grad_C + grad_C, mask=mask_h[:, None] & mask_n[None, :])
-
-            n_heads = tl.num_programs(1)
-            stride_b_gdt = n_heads * H * W
-            stride_nh_gdt = H * W
-            stride_h_gdt = W
-            grad_dt_ptrs = (
-                grad_dt_out_ptr
-                + batch_idx * stride_b_gdt
-                + head_idx * stride_nh_gdt
-                + offs_h * stride_h_gdt
-                + w
-            )
-            prev_grad_dt = tl.load(grad_dt_ptrs, mask=mask_h)
-            tl.store(grad_dt_ptrs, prev_grad_dt + grad_dt, mask=mask_h)
-
-        if HAS_DT_BIAS:
-            tl.atomic_add(grad_dt_bias_ptr + head_idx, tl.sum(grad_dt, axis=0))
-
-        grad_x_ssm_ptrs = (
-            grad_x_base
-            + offs_h[:, None] * stride_h_x
-            + w * stride_w_x
-            + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
-        )
-        tl.atomic_add(grad_x_ssm_ptrs, grad_x_ssm, mask=mask_h[:, None] & mask_p[None, :])
+    offs_w = tl.arange(0, BLOCK_W)
+    mask_w = offs_w < W
+
+    B = tl.zeros((BLOCK_W, BLOCK_N), dtype=tl.float32)
+    C = tl.zeros((BLOCK_W, BLOCK_N), dtype=tl.float32)
+    dt = tl.zeros((BLOCK_W,), dtype=tl.float32)
+
+    for d_base in range(0, inner_dim, BLOCK_D):
+        offs_d = d_base + tl.arange(0, BLOCK_D)
+        mask_d = offs_d < inner_dim
+
+        x_ptrs_proj = x_base + h * stride_h_x + offs_w[:, None] * stride_w_x + offs_d[None, :] * stride_d_x
+        x_proj = tl.load(x_ptrs_proj, mask=mask_w[:, None] & mask_d[None, :], other=0.0).to(tl.float32)
+
+        W_B_ptrs = W_B_ptr + head_idx * stride_nh_wb + offs_n[None, :] * stride_st_wb + offs_d[:, None] * stride_d_wb
+        W_B = tl.load(W_B_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
+
+        W_C_ptrs = W_C_ptr + head_idx * stride_nh_wc + offs_n[None, :] * stride_st_wc + offs_d[:, None] * stride_d_wc
+        W_C = tl.load(W_C_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
+
+        W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
+        W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
+
+        B += tl.dot(x_proj, W_B, allow_tf32=True)
+        C += tl.dot(x_proj, W_C, allow_tf32=True)
+        dt += tl.sum(x_proj * W_dt[None, :], axis=1)
+
+    dt += dt_bias
+
+    x_ssm_ptrs = x_base + h * stride_h_x + offs_w[:, None] * stride_w_x + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    x = tl.load(x_ssm_ptrs, mask=mask_w[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
+
+    grad_y_ptrs = grad_y_base + h * stride_h_y + offs_w[:, None] * stride_w_y + offs_p[None, :] * stride_hd_y
+    grad_y = tl.load(grad_y_ptrs, mask=mask_w[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
+
+    dt_soft = tl.where(dt > 20.0, dt, tl.log(1.0 + tl.exp(dt)))
+    dt_soft_grad = 1.0 / (1.0 + tl.exp(-dt))
+
+    dA = dt_soft * A_neg
+    dB = B * dt_soft[:, None]
+
+    dA_cumsum = tl.cumsum(dA, axis=0)
+    idx = tl.arange(0, BLOCK_W)
+
+    mask = tl.exp(dA_cumsum[:, None] - dA_cumsum[None, :])
+    mask_fwd = tl.where(idx[:, None] >= idx[None, :], mask, 0.0)
+
+    mask_bwd = tl.exp(dA_cumsum[None, :] - dA_cumsum[:, None])
+    mask_bwd = tl.where(idx[:, None] <= idx[None, :], mask_bwd, 0.0)
+
+    CB = tl.dot(C, tl.trans(dB), allow_tf32=True)
+
+    Attn_fwd = mask_fwd * CB
+    Attn_bwd = mask_bwd * CB
+
+    grad_x_fwd = tl.dot(tl.trans(Attn_fwd), grad_y, allow_tf32=True)
+    grad_x_bwd = tl.dot(tl.trans(Attn_bwd), grad_y, allow_tf32=True)
+    grad_x_ssm = grad_x_fwd + grad_x_bwd
+
+    grad_Attn = tl.dot(grad_y, tl.trans(x), allow_tf32=True)
+
+    grad_CB_fwd = grad_Attn * mask_fwd
+    grad_CB_bwd = grad_Attn * mask_bwd
+    grad_CB = grad_CB_fwd + grad_CB_bwd
+
+    grad_C = tl.dot(grad_CB, dB, allow_tf32=True)
+    grad_dB = tl.dot(tl.trans(grad_CB), C, allow_tf32=True)
+
+    grad_B = grad_dB * dt_soft[:, None]
+    grad_dt_soft = tl.sum(grad_dB * B, axis=1)
+
+    grad_mask_fwd_term = grad_Attn * CB * mask_fwd
+    grad_mask_bwd_term = grad_Attn * CB * mask_bwd
+
+    grad_dA_cumsum_fwd_pass = tl.sum(grad_mask_fwd_term, axis=1) - tl.sum(grad_mask_fwd_term, axis=0)
+    grad_dA_cumsum_bwd_pass = -tl.sum(grad_mask_bwd_term, axis=1) + tl.sum(grad_mask_bwd_term, axis=0)
+
+    grad_dA_cumsum = grad_dA_cumsum_fwd_pass + grad_dA_cumsum_bwd_pass
+    grad_dA_cumsum_total = tl.sum(grad_dA_cumsum, axis=0)
+    grad_dA_cumsum_fwd = tl.cumsum(grad_dA_cumsum, axis=0)
+    grad_dA = grad_dA_cumsum_total - grad_dA_cumsum_fwd + grad_dA_cumsum
+
+    grad_dt_soft += grad_dA * A_neg
+    grad_A_accum = tl.sum(grad_dA * dt_soft, axis=0) * A_neg
+
+    grad_dt = grad_dt_soft * dt_soft_grad
+
+    grad_B_ptrs = grad_B_out_ptr + batch_idx * stride_b_gb + h * stride_h_gb + offs_w[:, None] * stride_w_gb + head_idx * stride_nh_gb + offs_n[None, :] * stride_st_gb
+    tl.atomic_add(grad_B_ptrs, grad_B, mask=mask_w[:, None] & mask_n[None, :])
+
+    grad_C_ptrs = grad_C_out_ptr + batch_idx * stride_b_gb + h * stride_h_gb + offs_w[:, None] * stride_w_gb + head_idx * stride_nh_gb + offs_n[None, :] * stride_st_gb
+    tl.atomic_add(grad_C_ptrs, grad_C, mask=mask_w[:, None] & mask_n[None, :])
+
+    n_heads = tl.num_programs(1)
+    stride_b_gdt = n_heads * H * W
+    stride_nh_gdt = H * W
+    stride_h_gdt = W
+    grad_dt_ptrs = grad_dt_out_ptr + batch_idx * stride_b_gdt + head_idx * stride_nh_gdt + h * stride_h_gdt + offs_w
+    tl.atomic_add(grad_dt_ptrs, grad_dt, mask=mask_w)
+
+    if HAS_DT_BIAS:
+        tl.atomic_add(grad_dt_bias_ptr + head_idx, tl.sum(grad_dt, axis=0))
+
+    grad_x_ssm_ptrs = grad_x_base + h * stride_h_x + offs_w[:, None] * stride_w_x + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    tl.atomic_add(grad_x_ssm_ptrs, grad_x_ssm, mask=mask_w[:, None] & mask_p[None, :])
 
     tl.atomic_add(grad_A_ptr + head_idx, grad_A_accum)
 
+@triton.jit
+def _fused_2d_scan_bwd_v_kernel(
+    x_ptr, A_ptr, W_B_ptr, W_C_ptr, W_dt_ptr, dt_bias_ptr,
+    grad_y_ptr, grad_x_ptr, grad_A_ptr, grad_B_out_ptr, grad_C_out_ptr, grad_dt_out_ptr, grad_dt_bias_ptr,
+    H, W, state_dim, head_dim, inner_dim,
+    stride_b_x, stride_h_x, stride_w_x, stride_d_x,
+    stride_nh_wb, stride_st_wb, stride_d_wb,
+    stride_nh_wc, stride_st_wc, stride_d_wc,
+    stride_nh_wdt, stride_d_wdt,
+    stride_b_y, stride_h_y, stride_w_y, stride_nh_y, stride_hd_y,
+    stride_b_gb, stride_h_gb, stride_w_gb, stride_nh_gb, stride_st_gb,
+    BLOCK_H: tl.constexpr, BLOCK_W: tl.constexpr,
+    BLOCK_N: tl.constexpr, BLOCK_P: tl.constexpr, BLOCK_D: tl.constexpr,
+    HAS_DT_BIAS: tl.constexpr,
+):
+    batch_idx = tl.program_id(0)
+    head_idx = tl.program_id(1)
+    w = tl.program_id(2)
+
+    A_val = tl.load(A_ptr + head_idx).to(tl.float32)
+    A_neg = -tl.exp(A_val)
+
+    offs_n = tl.arange(0, BLOCK_N)
+    offs_p = tl.arange(0, BLOCK_P)
+    mask_n = offs_n < state_dim
+    mask_p = offs_p < head_dim
+
+    x_base = x_ptr + batch_idx * stride_b_x
+    grad_y_base = grad_y_ptr + batch_idx * stride_b_y + head_idx * stride_nh_y
+    grad_x_base = grad_x_ptr + batch_idx * stride_b_x
+    dt_bias = tl.load(dt_bias_ptr + head_idx).to(tl.float32) if HAS_DT_BIAS else 0.0
+
+    offs_h = tl.arange(0, BLOCK_H)
+    mask_h = offs_h < H
+
+    B = tl.zeros((BLOCK_H, BLOCK_N), dtype=tl.float32)
+    C = tl.zeros((BLOCK_H, BLOCK_N), dtype=tl.float32)
+    dt = tl.zeros((BLOCK_H,), dtype=tl.float32)
+
+    for d_base in range(0, inner_dim, BLOCK_D):
+        offs_d = d_base + tl.arange(0, BLOCK_D)
+        mask_d = offs_d < inner_dim
+
+        x_ptrs_proj = x_base + offs_h[:, None] * stride_h_x + w * stride_w_x + offs_d[None, :] * stride_d_x
+        x_proj = tl.load(x_ptrs_proj, mask=mask_h[:, None] & mask_d[None, :], other=0.0).to(tl.float32)
+
+        W_B_ptrs = W_B_ptr + head_idx * stride_nh_wb + offs_n[None, :] * stride_st_wb + offs_d[:, None] * stride_d_wb
+        W_B = tl.load(W_B_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
+
+        W_C_ptrs = W_C_ptr + head_idx * stride_nh_wc + offs_n[None, :] * stride_st_wc + offs_d[:, None] * stride_d_wc
+        W_C = tl.load(W_C_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
+
+        W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
+        W_dt = tl.load(W_dt_ptrs, mask=mask_d, other=0.0).to(tl.float32)
+
+        B += tl.dot(x_proj, W_B, allow_tf32=True)
+        C += tl.dot(x_proj, W_C, allow_tf32=True)
+        dt += tl.sum(x_proj * W_dt[None, :], axis=1)
+
+    dt += dt_bias
+
+    x_ssm_ptrs = x_base + offs_h[:, None] * stride_h_x + w * stride_w_x + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    x = tl.load(x_ssm_ptrs, mask=mask_h[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
+
+    grad_y_ptrs = grad_y_base + offs_h[:, None] * stride_h_y + w * stride_w_y + offs_p[None, :] * stride_hd_y
+    grad_y = tl.load(grad_y_ptrs, mask=mask_h[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
+
+    dt_soft = tl.where(dt > 20.0, dt, tl.log(1.0 + tl.exp(dt)))
+    dt_soft_grad = 1.0 / (1.0 + tl.exp(-dt))
+
+    dA = dt_soft * A_neg
+    dB = B * dt_soft[:, None]
+
+    dA_cumsum = tl.cumsum(dA, axis=0)
+    idx = tl.arange(0, BLOCK_H)
+
+    mask = tl.exp(dA_cumsum[:, None] - dA_cumsum[None, :])
+    mask_dn = tl.where(idx[:, None] >= idx[None, :], mask, 0.0)
+
+    mask_up = tl.exp(dA_cumsum[None, :] - dA_cumsum[:, None])
+    mask_up = tl.where(idx[:, None] <= idx[None, :], mask_up, 0.0)
+
+    CB = tl.dot(C, tl.trans(dB), allow_tf32=True)
+
+    Attn_dn = mask_dn * CB
+    Attn_up = mask_up * CB
+
+    grad_x_dn = tl.dot(tl.trans(Attn_dn), grad_y, allow_tf32=True)
+    grad_x_up = tl.dot(tl.trans(Attn_up), grad_y, allow_tf32=True)
+    grad_x_ssm = grad_x_dn + grad_x_up
+
+    grad_Attn = tl.dot(grad_y, tl.trans(x), allow_tf32=True)
+
+    grad_CB_dn = grad_Attn * mask_dn
+    grad_CB_up = grad_Attn * mask_up
+    grad_CB = grad_CB_dn + grad_CB_up
+
+    grad_C = tl.dot(grad_CB, dB, allow_tf32=True)
+    grad_dB = tl.dot(tl.trans(grad_CB), C, allow_tf32=True)
+
+    grad_B = grad_dB * dt_soft[:, None]
+    grad_dt_soft = tl.sum(grad_dB * B, axis=1)
+
+    grad_mask_dn_term = grad_Attn * CB * mask_dn
+    grad_mask_up_term = grad_Attn * CB * mask_up
+
+    grad_dA_cumsum_dn_pass = tl.sum(grad_mask_dn_term, axis=1) - tl.sum(grad_mask_dn_term, axis=0)
+    grad_dA_cumsum_up_pass = -tl.sum(grad_mask_up_term, axis=1) + tl.sum(grad_mask_up_term, axis=0)
+
+    grad_dA_cumsum = grad_dA_cumsum_dn_pass + grad_dA_cumsum_up_pass
+    grad_dA_cumsum_total = tl.sum(grad_dA_cumsum, axis=0)
+    grad_dA_cumsum_fwd = tl.cumsum(grad_dA_cumsum, axis=0)
+    grad_dA = grad_dA_cumsum_total - grad_dA_cumsum_fwd + grad_dA_cumsum
+
+    grad_dt_soft += grad_dA * A_neg
+    grad_A_accum = tl.sum(grad_dA * dt_soft, axis=0) * A_neg
+
+    grad_dt = grad_dt_soft * dt_soft_grad
+
+    grad_B_ptrs = grad_B_out_ptr + batch_idx * stride_b_gb + offs_h[:, None] * stride_h_gb + w * stride_w_gb + head_idx * stride_nh_gb + offs_n[None, :] * stride_st_gb
+    tl.atomic_add(grad_B_ptrs, grad_B, mask=mask_h[:, None] & mask_n[None, :])
+
+    grad_C_ptrs = grad_C_out_ptr + batch_idx * stride_b_gb + offs_h[:, None] * stride_h_gb + w * stride_w_gb + head_idx * stride_nh_gb + offs_n[None, :] * stride_st_gb
+    tl.atomic_add(grad_C_ptrs, grad_C, mask=mask_h[:, None] & mask_n[None, :])
+
+    n_heads = tl.num_programs(1)
+    stride_b_gdt = n_heads * H * W
+    stride_nh_gdt = H * W
+    stride_h_gdt = W
+    grad_dt_ptrs = grad_dt_out_ptr + batch_idx * stride_b_gdt + head_idx * stride_nh_gdt + offs_h * stride_h_gdt + w
+    tl.atomic_add(grad_dt_ptrs, grad_dt, mask=mask_h)
+
+    if HAS_DT_BIAS:
+        tl.atomic_add(grad_dt_bias_ptr + head_idx, tl.sum(grad_dt, axis=0))
+
+    grad_x_ssm_ptrs = grad_x_base + offs_h[:, None] * stride_h_x + w * stride_w_x + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    tl.atomic_add(grad_x_ssm_ptrs, grad_x_ssm, mask=mask_h[:, None] & mask_p[None, :])
+
+    tl.atomic_add(grad_A_ptr + head_idx, grad_A_accum)
 
 @torch.library.custom_op("ds_jf::fused_2d_scan_op", mutates_args=())
 def fused_2d_scan_op(
@@ -713,7 +463,7 @@ def fused_2d_scan_op(
     batch_size, H, W, inner_dim = x.shape
     n_heads, state_dim, _ = W_B.shape
 
-    y = torch.empty((batch_size, H, W, n_heads, head_dim), device=x.device, dtype=x.dtype)
+    y = torch.zeros((batch_size, H, W, n_heads, head_dim), device=x.device, dtype=x.dtype)
 
     BLOCK_H = max(16, triton.next_power_of_2(H))
     BLOCK_W = max(16, triton.next_power_of_2(W))
@@ -721,13 +471,59 @@ def fused_2d_scan_op(
     BLOCK_P = max(16, triton.next_power_of_2(head_dim))
     BLOCK_D = 32
 
-    grid = (batch_size, n_heads)
+    grid_h = (batch_size, n_heads, H)
+    grid_v = (batch_size, n_heads, W)
 
     if not x.is_cuda:
         try:
             return naive_ssd_reference_2d(x, A, W_B, W_C, W_dt, dt_bias, head_dim).clone()
         except Exception:
             return y
+
+    try:
+        stream_h = torch.cuda.Stream()
+        stream_v = torch.cuda.Stream()
+        
+        with torch.cuda.stream(stream_h):
+            _fused_2d_scan_fwd_h_kernel[grid_h](  # type: ignore
+                x, A, W_B, W_C, W_dt, dt_bias, y,
+                H, W, state_dim, head_dim, inner_dim,
+                x.stride(0), x.stride(1), x.stride(2), x.stride(3),
+                W_B.stride(0), W_B.stride(1), W_B.stride(2),
+                W_C.stride(0), W_C.stride(1), W_C.stride(2),
+                W_dt.stride(0), W_dt.stride(1),
+                y.stride(0), y.stride(1), y.stride(2), y.stride(3), y.stride(4),
+                BLOCK_H=BLOCK_H, BLOCK_W=BLOCK_W,
+                BLOCK_N=BLOCK_N, BLOCK_P=BLOCK_P, BLOCK_D=BLOCK_D,  # type: ignore
+                HAS_DT_BIAS=dt_bias is not None,  # type: ignore
+            )
+            
+        with torch.cuda.stream(stream_v):
+            _fused_2d_scan_fwd_v_kernel[grid_v](  # type: ignore
+                x, A, W_B, W_C, W_dt, dt_bias, y,
+                H, W, state_dim, head_dim, inner_dim,
+                x.stride(0), x.stride(1), x.stride(2), x.stride(3),
+                W_B.stride(0), W_B.stride(1), W_B.stride(2),
+                W_C.stride(0), W_C.stride(1), W_C.stride(2),
+                W_dt.stride(0), W_dt.stride(1),
+                y.stride(0), y.stride(1), y.stride(2), y.stride(3), y.stride(4),
+                BLOCK_H=BLOCK_H, BLOCK_W=BLOCK_W,
+                BLOCK_N=BLOCK_N, BLOCK_P=BLOCK_P, BLOCK_D=BLOCK_D,  # type: ignore
+                HAS_DT_BIAS=dt_bias is not None,  # type: ignore
+            )
+            
+        torch.cuda.current_stream().wait_stream(stream_h)
+        torch.cuda.current_stream().wait_stream(stream_v)
+
+    except Exception as e:
+        if "data pointer" in str(e) or "FakeTensor" in str(e) or "Functional" in str(e):
+            return y
+        try:
+            return naive_ssd_reference_2d(x, A, W_B, W_C, W_dt, dt_bias, head_dim).clone()
+        except Exception:
+            raise e from None
+
+    return y
 
     try:
         _fused_2d_scan_kernel[grid](  # type: ignore
@@ -853,59 +649,49 @@ def _fused_2d_scan_backward(
     BLOCK_P = max(16, triton.next_power_of_2(head_dim))
     BLOCK_D = 32
 
-    grid = (batch_size, n_heads)
+    grid_h = (batch_size, n_heads, H)
+    grid_v = (batch_size, n_heads, W)
 
     import contextlib
 
     with contextlib.suppress(Exception):
-        _fused_2d_scan_bwd_kernel[grid](  # type: ignore
-            x,
-            A,
-            W_B,
-            W_C,
-            W_dt,
-            dt_bias,
-            grad_y,
-            grad_x,
-            grad_A,
-            grad_B_out,
-            grad_C_out,
-            grad_dt_out,
-            grad_dt_bias,
-            H,
-            W,
-            state_dim,
-            head_dim,
-            inner_dim,
-            x.stride(0),
-            x.stride(1),
-            x.stride(2),
-            x.stride(3),
-            W_B.stride(0),
-            W_B.stride(1),
-            W_B.stride(2),
-            W_C.stride(0),
-            W_C.stride(1),
-            W_C.stride(2),
-            W_dt.stride(0),
-            W_dt.stride(1),
-            grad_y.stride(0),
-            grad_y.stride(1),
-            grad_y.stride(2),
-            grad_y.stride(3),
-            grad_y.stride(4),
-            grad_B_out.stride(0),
-            grad_B_out.stride(1),
-            grad_B_out.stride(2),
-            grad_B_out.stride(3),
-            grad_B_out.stride(4),
-            BLOCK_H=BLOCK_H,
-            BLOCK_W=BLOCK_W,
-            BLOCK_N=BLOCK_N,
-            BLOCK_P=BLOCK_P,
-            BLOCK_D=BLOCK_D,  # type: ignore
-            HAS_DT_BIAS=dt_bias is not None,  # type: ignore
-        )
+        stream_h = torch.cuda.Stream()
+        stream_v = torch.cuda.Stream()
+        
+        with torch.cuda.stream(stream_h):
+            _fused_2d_scan_bwd_h_kernel[grid_h](  # type: ignore
+                x, A, W_B, W_C, W_dt, dt_bias,
+                grad_y, grad_x, grad_A, grad_B_out, grad_C_out, grad_dt_out, grad_dt_bias,
+                H, W, state_dim, head_dim, inner_dim,
+                x.stride(0), x.stride(1), x.stride(2), x.stride(3),
+                W_B.stride(0), W_B.stride(1), W_B.stride(2),
+                W_C.stride(0), W_C.stride(1), W_C.stride(2),
+                W_dt.stride(0), W_dt.stride(1),
+                grad_y.stride(0), grad_y.stride(1), grad_y.stride(2), grad_y.stride(3), grad_y.stride(4),
+                grad_B_out.stride(0), grad_B_out.stride(1), grad_B_out.stride(2), grad_B_out.stride(3), grad_B_out.stride(4),
+                BLOCK_H=BLOCK_H, BLOCK_W=BLOCK_W,
+                BLOCK_N=BLOCK_N, BLOCK_P=BLOCK_P, BLOCK_D=BLOCK_D,  # type: ignore
+                HAS_DT_BIAS=dt_bias is not None,  # type: ignore
+            )
+
+        with torch.cuda.stream(stream_v):
+            _fused_2d_scan_bwd_v_kernel[grid_v](  # type: ignore
+                x, A, W_B, W_C, W_dt, dt_bias,
+                grad_y, grad_x, grad_A, grad_B_out, grad_C_out, grad_dt_out, grad_dt_bias,
+                H, W, state_dim, head_dim, inner_dim,
+                x.stride(0), x.stride(1), x.stride(2), x.stride(3),
+                W_B.stride(0), W_B.stride(1), W_B.stride(2),
+                W_C.stride(0), W_C.stride(1), W_C.stride(2),
+                W_dt.stride(0), W_dt.stride(1),
+                grad_y.stride(0), grad_y.stride(1), grad_y.stride(2), grad_y.stride(3), grad_y.stride(4),
+                grad_B_out.stride(0), grad_B_out.stride(1), grad_B_out.stride(2), grad_B_out.stride(3), grad_B_out.stride(4),
+                BLOCK_H=BLOCK_H, BLOCK_W=BLOCK_W,
+                BLOCK_N=BLOCK_N, BLOCK_P=BLOCK_P, BLOCK_D=BLOCK_D,  # type: ignore
+                HAS_DT_BIAS=dt_bias is not None,  # type: ignore
+            )
+        
+        torch.cuda.current_stream().wait_stream(stream_h)
+        torch.cuda.current_stream().wait_stream(stream_v)
 
     # Now PyTorch computes weight gradients and input projection gradients using efficient cuBLAS
     x_bf16 = x

@@ -355,11 +355,13 @@ class BaseFlowTrainer:
                         )
 
                     # Calculate parameter norm
+                    param_norm_sq = sum(
+                        p.norm().pow(2) for p in self.model.parameters() if p.requires_grad
+                    )
                     param_norm = (
-                        sum(
-                            p.norm().item() ** 2 for p in self.model.parameters() if p.requires_grad
-                        )
-                        ** 0.5
+                        param_norm_sq.sqrt().item()
+                        if isinstance(param_norm_sq, torch.Tensor)
+                        else 0.0
                     )
                     self.writer.add_scalar("Stats/ParamNorm", param_norm, self._micro_step)
 

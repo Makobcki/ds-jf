@@ -525,25 +525,28 @@ class DistillationTrainer:
                             self._micro_step,
                         )
 
+                    param_norm_g_sq = sum(
+                        p.norm().pow(2) for p in self.student.parameters() if p.requires_grad
+                    )
                     param_norm_g = (
-                        sum(
-                            p.norm().item() ** 2
-                            for p in self.student.parameters()
-                            if p.requires_grad
+                        param_norm_g_sq.sqrt().item()
+                        if isinstance(param_norm_g_sq, torch.Tensor)
+                        else 0.0
+                    )
+
+                    param_norm_d_sq = sum(
+                        p.norm().pow(2)
+                        for p in (
+                            self.discriminator.parameters()
+                            if self.discriminator is not None
+                            else []
                         )
-                        ** 0.5
+                        if p.requires_grad
                     )
                     param_norm_d = (
-                        sum(
-                            p.norm().item() ** 2
-                            for p in (
-                                self.discriminator.parameters()
-                                if self.discriminator is not None
-                                else []
-                            )
-                            if p.requires_grad
-                        )
-                        ** 0.5
+                        param_norm_d_sq.sqrt().item()
+                        if isinstance(param_norm_d_sq, torch.Tensor)
+                        else 0.0
                     )
                     self.writer.add_scalar("Stats/ParamNorm_G", param_norm_g, self._micro_step)
                     self.writer.add_scalar("Stats/ParamNorm_D", param_norm_d, self._micro_step)

@@ -91,11 +91,18 @@ class UnifiedDualHeadEncoder(nn.Module):
         commit_loss = torch.tensor(0.0, device=x.device, dtype=x.dtype)
 
         for i in range(self.num_quantizers):
-            # Compute distance between residual and codebook
-            codebook = self.rvq_layers[i].weight  # (Codebook_size, C)
-            # Simulating lookup: calculate pairwise L2 distance
-            dists = torch.cdist(residual, codebook)  # type: ignore  # (B*H*W, Codebook_size)
-            indices = torch.argmin(dists, dim=-1)
+            # Compute distance between residual and codebook using mm trick
+            # ||x - c||^2 = ||x||^2 - 2xc^T + ||c||^2
+            # For argmin over c, ||x||^2 is constant and can be omitted.
+            import typing
+
+            emb_layer = typing.cast(nn.Embedding, self.rvq_layers[i])
+            codebook = emb_layer.weight  # (Codebook_size, C)
+            c_sq = (codebook**2).sum(dim=1)  # (Codebook_size,)
+            dot = torch.matmul(residual, codebook.T)  # (B*H*W, Codebook_size)
+
+            dists_fast = c_sq - 2 * dot
+            indices = torch.argmin(dists_fast, dim=-1)
 
             # Retrieve quantized vectors
             q_vectors = self.rvq_layers[i](indices)

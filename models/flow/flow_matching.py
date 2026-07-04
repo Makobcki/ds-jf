@@ -5,7 +5,6 @@ import logging
 import typing
 from typing import Any
 
-import numpy as np
 import ot
 import torch
 import torch.nn as nn
@@ -67,17 +66,27 @@ class ContinuousFlowMatching(nn.Module):
                 x1_flat = x1.view(batch_size, -1).to(torch.float32)
 
                 # Cost matrix C[i, j] between x0[i] and x1[j]
-                C = torch.cdist(x0_flat, x1_flat).cpu().numpy() ** 2
+                C = torch.cdist(x0_flat, x1_flat) ** 2
 
                 # Uniform marginals
-                a = np.ones(batch_size) / batch_size
-                b = np.ones(batch_size) / batch_size
+                a = torch.ones(batch_size, device=x1.device, dtype=x1.dtype) / batch_size
+                b = torch.ones(batch_size, device=x1.device, dtype=x1.dtype) / batch_size
 
-                # Solve Earth Mover's Distance
-                gamma = ot.emd(a, b, C)
+                # Normalize cost to avoid Sinkhorn numerical instability/warnings
+                C_max = C.max().detach()
+                C_norm = C / (C_max + 1e-8)
+
+                # Solve Earth Mover's Distance using Sinkhorn OT on GPU
+                # We use a relatively high stopThr to avoid excessive CUDA syncs
+                # and numItermax=100 is plenty for batch_size <= 256.
+                import warnings
+
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    gamma = ot.sinkhorn(a, b, C_norm, reg=0.05, stopThr=1e-3, numItermax=100)
 
                 # pi[j] is the index of x0 that optimally matches x1[j]
-                pi = gamma.argmax(axis=0)  # type: ignore
+                pi = gamma.argmax(dim=0)  # type: ignore
 
                 # Align noise x0 to target x1
                 x0 = x0[pi]

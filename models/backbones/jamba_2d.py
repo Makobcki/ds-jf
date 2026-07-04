@@ -105,7 +105,7 @@ class AdaLNZero(nn.Module):
         nn.init.zeros_(self.cond_proj[-1].bias)  # type: ignore
 
     def forward(
-        self, cond_emb: torch.Tensor | None = None
+        self, cond_emb: torch.Tensor | None = None, batch_size: int = 1
     ) -> tuple[
         torch.Tensor,
         torch.Tensor,
@@ -121,6 +121,7 @@ class AdaLNZero(nn.Module):
 
         Args:
             cond_emb: Optional joint conditioning embedding of shape (B, C).
+            batch_size: Explicit batch size to use when cond_emb is None.
 
         Returns:
             Tuple containing modulated scale/shift/gate parameters.
@@ -130,7 +131,7 @@ class AdaLNZero(nn.Module):
             params = self.cond_proj(cond_emb).unsqueeze(1)  # (B, 1, 9 * dim)
         else:
             params = torch.zeros(
-                1,
+                batch_size,
                 1,
                 9 * self.dim,
                 device=self.cond_proj[-1].weight.device,  # type: ignore
@@ -146,38 +147,16 @@ class AdaLNZero(nn.Module):
 
 def fused_adaln_proj(
     x: torch.Tensor,
-    cond_emb: torch.Tensor | None,
-    cond_proj: nn.Sequential,
+    scale_a: torch.Tensor,
+    shift_a: torch.Tensor,
     weight: torch.Tensor,
     bias: torch.Tensor | None = None,
-) -> tuple[
-    torch.Tensor,
-    tuple[
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-    ],
-]:
-    """Fuses AdaLN-Zero parameter calculation, application, and first linear projection.
+) -> torch.Tensor:
+    """Fuses AdaLN-Zero parameter application and first linear projection.
 
-    Reduces memory bandwidth by calculating AdaLN-Zero maps and applying them
+    Reduces memory bandwidth by applying AdaLN-Zero maps
     jointly with the input linear projection via a custom Triton kernel.
     """
-    if cond_emb is not None:
-        params = cond_proj(cond_emb).unsqueeze(1)
-    else:
-        params = torch.zeros(x.shape[0], 1, 9 * x.shape[-1], device=x.device, dtype=x.dtype)
-
-    scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = params.chunk(
-        9, dim=-1
-    )
-
     from kernels.fused_ops import fused_adaln_zero_mamba_first_layer
 
     batch_size, seq_len, dim = x.shape
@@ -193,7 +172,7 @@ def fused_adaln_proj(
         bias,
     )
 
-    return qkv, (scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s)
+    return qkv
 
 
 class Jamba2DBlock(nn.Module):
@@ -413,18 +392,25 @@ class Jamba2DBlock(nn.Module):
 
         drop_prob = self.drop_path_rate if self.training else 0.0
 
+        scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = self.adaln(
+            cond_emb, batch_size=batch_size
+        )
+
         # 1. Normalization parameters using AdaLN-Zero and Local Dense Attention
         def local_attn_fn(
-            x_in: torch.Tensor, cond_emb_in: torch.Tensor | None, coords_in: torch.Tensor
+            x_in: torch.Tensor,
+            coords_in: torch.Tensor,
+            scale_a_in: torch.Tensor,
+            shift_a_in: torch.Tensor,
+            gate_a_in: torch.Tensor,
         ) -> torch.Tensor:
-            qkv, chunks = fused_adaln_proj(
+            qkv = fused_adaln_proj(
                 x_in,
-                cond_emb_in,
-                self.adaln.cond_proj,
+                scale_a_in,
+                shift_a_in,
                 self.local_attn.in_proj.weight,
                 self.local_attn.in_proj.bias,
             )
-            scale_a, shift_a, gate_a, _, _, _, _, _, _ = chunks
             blocks, h_padded, w_padded = self._block_segment(qkv, h, w)
             coords_blocks, _, _ = self._block_segment(coords_in, h, w)
 
@@ -486,14 +472,19 @@ class Jamba2DBlock(nn.Module):
             assembled_attn = self._block_assemble(
                 blocks_attn, x_in.shape[0], h_padded, w_padded, h, w
             )
-            return gate_a * assembled_attn
+            return gate_a_in * assembled_attn
 
         x = apply_droppath(
             x,
             drop_prob,
             self.drop_path_mode,
             local_attn_fn,
-            batch_kwargs={"cond_emb_in": cond_emb, "coords_in": coords},
+            batch_kwargs={
+                "coords_in": coords,
+                "scale_a_in": scale_a,
+                "shift_a_in": shift_a,
+                "gate_a_in": gate_a,
+            },
             static_kwargs={},
         )
 
@@ -501,42 +492,42 @@ class Jamba2DBlock(nn.Module):
         if text_cond is not None:
 
             def cross_attn_fn(
-                x_in: torch.Tensor, cond_emb_in: torch.Tensor | None, text_cond_in: torch.Tensor
+                x_in: torch.Tensor,
+                text_cond_in: torch.Tensor,
+                scale_c_in: torch.Tensor,
+                shift_c_in: torch.Tensor,
+                gate_c_in: torch.Tensor,
             ) -> torch.Tensor:
-                if cond_emb_in is not None:
-                    params = self.adaln.cond_proj(cond_emb_in).unsqueeze(1)
-                else:
-                    params = torch.zeros(
-                        x_in.shape[0], 1, 9 * self.dim, device=x_in.device, dtype=x_in.dtype
-                    )
-                _, _, _, scale_c, shift_c, gate_c, _, _, _ = params.chunk(9, dim=-1)
                 x_norm = torch.nn.functional.layer_norm(x_in, (x_in.shape[-1],))
-                x_cross_mod = x_norm * (1 + scale_c) + shift_c
+                x_cross_mod = x_norm * (1 + scale_c_in) + shift_c_in
                 cross_out = self.cross_attn(x_cross_mod, text_cond_in)
-                return gate_c * cross_out
+                return gate_c_in * cross_out
 
             x = apply_droppath(
                 x,
                 drop_prob,
                 self.drop_path_mode,
                 cross_attn_fn,
-                batch_kwargs={"cond_emb_in": cond_emb, "text_cond_in": text_cond},
+                batch_kwargs={
+                    "text_cond_in": text_cond,
+                    "scale_c_in": scale_c,
+                    "shift_c_in": shift_c,
+                    "gate_c_in": gate_c,
+                },
                 static_kwargs={},
             )
 
         # 3. Inter-block SSM
         router_loss_container = [None]
 
-        def ssm_fn(x_in: torch.Tensor, cond_emb_in: torch.Tensor | None) -> torch.Tensor:
-            if cond_emb_in is not None:
-                params = self.adaln.cond_proj(cond_emb_in).unsqueeze(1)
-            else:
-                params = torch.zeros(
-                    x_in.shape[0], 1, 9 * self.dim, device=x_in.device, dtype=x_in.dtype
-                )
-            _, _, _, _, _, _, scale_s, shift_s, gate_s = params.chunk(9, dim=-1)
-            scale_s_exp = scale_s.expand(x_in.shape[0], seq_len, dim).contiguous()
-            shift_s_exp = shift_s.expand(x_in.shape[0], seq_len, dim).contiguous()
+        def ssm_fn(
+            x_in: torch.Tensor,
+            scale_s_in: torch.Tensor,
+            shift_s_in: torch.Tensor,
+            gate_s_in: torch.Tensor,
+        ) -> torch.Tensor:
+            scale_s_exp = scale_s_in.expand(x_in.shape[0], seq_len, dim).contiguous()
+            shift_s_exp = shift_s_in.expand(x_in.shape[0], seq_len, dim).contiguous()
 
             import typing
 
@@ -556,14 +547,18 @@ class Jamba2DBlock(nn.Module):
             # Mamba-2D Mixer
             ssm_out_grid = self.ssm_mixer(x_ssm_grid, routing_weights=routing_weights)
             ssm_out = ssm_out_grid.permute(0, 2, 3, 1).contiguous().view(x_in.shape[0], h * w, dim)
-            return gate_s * ssm_out
+            return gate_s_in * ssm_out
 
         x = apply_droppath(
             x,
             drop_prob,
             self.drop_path_mode,
             ssm_fn,
-            batch_kwargs={"cond_emb_in": cond_emb},
+            batch_kwargs={
+                "scale_s_in": scale_s,
+                "shift_s_in": shift_s,
+                "gate_s_in": gate_s,
+            },
             static_kwargs={},
         )
 

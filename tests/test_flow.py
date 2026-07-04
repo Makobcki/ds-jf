@@ -152,3 +152,35 @@ def test_cfm_deterministic_seed() -> None:
     x0_b = torch.randn(x1.shape, device=x1.device, dtype=x1.dtype, generator=gen2)
 
     assert torch.allclose(x0_a, x0_b), "Seed does not produce deterministic x0 noise"
+
+
+def test_flow_matching_ot_sinkhorn_gpu() -> None:
+    """Verifies that ContinuousFlowMatching uses Sinkhorn OT on GPU without exact EMD CPU syncs."""
+    import unittest.mock as mock
+
+    batch_size = 4
+    c, h, w = 16, 32, 32
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    x1 = torch.randn(batch_size, c, h, w, device=device)
+    x0 = torch.randn(batch_size, c, h, w, device=device)
+    cond = torch.randn(batch_size, 77, 1024, device=device)
+
+    model = MockVelocityModel().to(device)
+    cfm = ContinuousFlowMatching()
+
+    with mock.patch("ot.emd") as mock_emd, mock.patch("ot.sinkhorn") as mock_sinkhorn:
+        mock_emd.side_effect = AssertionError("ot.emd should not be called. Use ot.sinkhorn.")
+        # Mock sinkhorn return value to be a valid coupling matrix
+        mock_sinkhorn.return_value = torch.eye(batch_size, device=device) / batch_size
+
+        loss, _ = cfm.compute_loss(model, x1, x0, cond)
+
+        mock_emd.assert_not_called()
+        mock_sinkhorn.assert_called_once()
+
+        # Verify that sinkhorn was called with tensors, not numpy arrays
+        args, kwargs = mock_sinkhorn.call_args
+        assert isinstance(args[0], torch.Tensor), "Marginals a must be a PyTorch tensor"
+        assert isinstance(args[1], torch.Tensor), "Marginals b must be a PyTorch tensor"
+        assert isinstance(args[2], torch.Tensor), "Cost matrix C must be a PyTorch tensor"

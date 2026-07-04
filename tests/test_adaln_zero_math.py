@@ -36,13 +36,12 @@ def test_fused_adaln_proj_math_equivalence():
     weight = torch.randn(out_dim, dim)
     bias = torch.randn(out_dim)
 
-    # 1. Run the fused function
-    qkv, chunks = fused_adaln_proj(x, cond_emb, cond_proj, weight, bias)
-    _scale_a, _shift_a = chunks[0], chunks[1]
-
-    # 2. Run the manual reference implementation
+    # Calculate params for both implementations
     params = cond_proj(cond_emb).unsqueeze(1)
     ref_scale_a, ref_shift_a = params.chunk(9, dim=-1)[0], params.chunk(9, dim=-1)[1]
+
+    # 1. Run the fused function
+    qkv = fused_adaln_proj(x, ref_scale_a, ref_shift_a, weight, bias)
 
     x_norm = F.layer_norm(x, (dim,))
     x_mod = x_norm * (1 + ref_scale_a) + ref_shift_a
