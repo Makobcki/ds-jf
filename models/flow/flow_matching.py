@@ -188,7 +188,7 @@ class EulerODESolver:
             for i in range(self.steps):
                 logger.debug(f"Step [{i + 1}/{self.steps}] (NFE: {i + 1})")
                 t = t_seq[i]
-                t_tensor = t.expand(x0.shape[0]).contiguous()
+                t_tensor = t.expand(x0.shape[0])
 
                 if torch.compiler.is_compiling() or hasattr(
                     torch.compiler, "cudagraph_mark_step_begin"
@@ -260,8 +260,8 @@ class HeunODESolver:
                 t_curr = t_seq[i]
                 t_next = t_seq[i + 1]
 
-                t_curr_tensor = t_curr.expand(x0.shape[0]).contiguous()
-                t_next_tensor = t_next.expand(x0.shape[0]).contiguous()
+                t_curr_tensor = t_curr.expand(x0.shape[0])
+                t_next_tensor = t_next.expand(x0.shape[0])
 
                 if torch.compiler.is_compiling() or hasattr(
                     torch.compiler, "cudagraph_mark_step_begin"

@@ -159,9 +159,8 @@ def fused_adaln_proj(
     """
     from kernels.fused_ops import fused_adaln_zero_mamba_first_layer
 
-    batch_size, seq_len, dim = x.shape
-    scale_a_exp = scale_a.expand(batch_size, seq_len, dim).contiguous()
-    shift_a_exp = shift_a.expand(batch_size, seq_len, dim).contiguous()
+    scale_a_exp = scale_a
+    shift_a_exp = shift_a
 
     qkv = typing.cast(typing.Callable[..., torch.Tensor], fused_adaln_zero_mamba_first_layer)(
         x,
@@ -455,7 +454,7 @@ class Jamba2DBlock(nn.Module):
                     diff = mask_windows.unsqueeze(1) - mask_windows.unsqueeze(2)
                     mask = diff == 0
                     attn_mask = mask.unsqueeze(1).repeat(x_in.shape[0], 1, 1, 1)
-                    attn_mask = attn_mask.expand(-1, self.local_attn.num_heads, -1, -1).contiguous()
+                    attn_mask = attn_mask.expand(-1, self.local_attn.num_heads, -1, -1)
                     self._attn_masks[mask_key] = attn_mask
                     if len(self._attn_masks) > 16:
                         # Prevent memory leak for dynamic shapes
@@ -526,8 +525,8 @@ class Jamba2DBlock(nn.Module):
             shift_s_in: torch.Tensor,
             gate_s_in: torch.Tensor,
         ) -> torch.Tensor:
-            scale_s_exp = scale_s_in.expand(x_in.shape[0], seq_len, dim).contiguous()
-            shift_s_exp = shift_s_in.expand(x_in.shape[0], seq_len, dim).contiguous()
+            scale_s_exp = scale_s_in
+            shift_s_exp = shift_s_in
 
             import typing
 
@@ -536,7 +535,7 @@ class Jamba2DBlock(nn.Module):
             x_ssm_in = typing.cast(
                 typing.Callable[..., torch.Tensor], fused_adaln_zero_mamba_first_layer
             )(x_in, scale_s_exp, shift_s_exp, None)
-            x_ssm_grid = x_ssm_in.view(x_in.shape[0], h, w, dim).permute(0, 3, 1, 2).contiguous()
+            x_ssm_grid = x_ssm_in.view(x_in.shape[0], h, w, dim).permute(0, 3, 1, 2)
             # Learnable Content-dependent Scan Routing
             routing_weights = None
             if hasattr(self, "router"):
@@ -546,7 +545,7 @@ class Jamba2DBlock(nn.Module):
 
             # Mamba-2D Mixer
             ssm_out_grid = self.ssm_mixer(x_ssm_grid, routing_weights=routing_weights)
-            ssm_out = ssm_out_grid.permute(0, 2, 3, 1).contiguous().view(x_in.shape[0], h * w, dim)
+            ssm_out = ssm_out_grid.permute(0, 2, 3, 1).reshape(x_in.shape[0], h * w, dim)
             return gate_s_in * ssm_out
 
         x = apply_droppath(

@@ -118,12 +118,12 @@ class CrossAttention(nn.Module):
         h = self.num_heads
 
         # Project Q from image, KV from text
-        q = self.q_proj(x).view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+        q = self.q_proj(x).view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
         kv = self.kv_proj(context).view(batch_size, ctx_len, 2, h, self.head_dim)
 
         k, v = kv.unbind(dim=2)
-        k = k.transpose(1, 2).contiguous()
-        v = v.transpose(1, 2).contiguous()
+        k = k.transpose(1, 2)
+        v = v.transpose(1, 2)
 
         dropout_p = self.dropout if self.training else 0.0
 
@@ -230,9 +230,9 @@ class FlashDenseAttention(nn.Module):
         qkv = x if pre_projected else self.in_proj(x)
 
         q, k, v = qkv.chunk(3, dim=-1)
-        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
-        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
-        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
 
         dropout_p = self.dropout if self.training else 0.0
 
@@ -373,7 +373,7 @@ class SparseGlobalAttention(nn.Module):
         q, k, v = qkv.chunk(3, dim=-1)
 
         # Reshape to (B, h, N, d)
-        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
         k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
         v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
 
@@ -503,9 +503,9 @@ class RingAttention(nn.Module):
             h = self.num_heads
             qkv = self.in_proj(x)
             q, k, v = qkv.chunk(3, dim=-1)
-            q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
-            k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
-            v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+            q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+            k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+            v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
             from torch.nn.attention import SDPBackend, sdpa_kernel
 
             with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
@@ -532,9 +532,9 @@ class RingAttention(nn.Module):
         qkv = self.in_proj(x)
         q, k, v = qkv.chunk(3, dim=-1)
 
-        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
-        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
-        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
 
         local_max = torch.full(
             (batch_size, h, seq_len, 1), float("-inf"), device=x.device, dtype=q.dtype

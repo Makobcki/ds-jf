@@ -749,25 +749,21 @@ def _fused_adaln_zero_gemm_fwd_kernel(
     offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
     mask_m = offs_m < M
 
-    # PASS 1: Compute mean and variance
+    # PASS 1: Compute mean and variance in a single pass to save VRAM bandwidth
     mean = tl.zeros((BLOCK_M,), dtype=tl.float32)
+    m2 = tl.zeros((BLOCK_M,), dtype=tl.float32)
     for k in range(0, C, BLOCK_K):
         offs_k = k + tl.arange(0, BLOCK_K)
         mask_k = offs_k < C
         x_ptrs = x_ptr + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xc
         x = tl.load(x_ptrs, mask=mask_m[:, None] & mask_k[None, :], other=0.0).to(tl.float32)
         mean += tl.sum(x, axis=1)
-    mean = mean / C
+        m2 += tl.sum(x * x, axis=1)
 
-    var = tl.zeros((BLOCK_M,), dtype=tl.float32)
-    for k in range(0, C, BLOCK_K):
-        offs_k = k + tl.arange(0, BLOCK_K)
-        mask_k = offs_k < C
-        x_ptrs = x_ptr + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xc
-        x = tl.load(x_ptrs, mask=mask_m[:, None] & mask_k[None, :], other=0.0).to(tl.float32)
-        x_centered = tl.where(mask_k[None, :], x - mean[:, None], 0.0)
-        var += tl.sum(x_centered * x_centered, axis=1)
-    var = var / C
+    mean = mean / C
+    var = (m2 / C) - (mean * mean)
+    # Clamp to avoid negative variance due to floating point inaccuracies
+    var = tl.where(var < 0.0, 0.0, var)
     rstd = 1.0 / tl.sqrt(var + eps)
 
     if pid_n == 0:
