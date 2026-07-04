@@ -408,9 +408,7 @@ def _fused_2d_scan_bwd_h_kernel(
 
     grad_Attn = tl.dot(grad_y, tl.trans(x), allow_tf32=True)
 
-    grad_CB_fwd = grad_Attn * mask_fwd
-    grad_CB_bwd = grad_Attn * mask_bwd
-    grad_CB = grad_CB_fwd + grad_CB_bwd
+    grad_CB = grad_Attn * (mask_fwd + mask_bwd)
 
     grad_C = tl.dot(grad_CB, dB, allow_tf32=True)
     grad_dB = tl.dot(tl.trans(grad_CB), C, allow_tf32=True)
@@ -633,9 +631,7 @@ def _fused_2d_scan_bwd_v_kernel(
 
     grad_Attn = tl.dot(grad_y, tl.trans(x), allow_tf32=True)
 
-    grad_CB_dn = grad_Attn * mask_dn
-    grad_CB_up = grad_Attn * mask_up
-    grad_CB = grad_CB_dn + grad_CB_up
+    grad_CB = grad_Attn * (mask_dn + mask_up)
 
     grad_C = tl.dot(grad_CB, dB, allow_tf32=True)
     grad_dB = tl.dot(tl.trans(grad_CB), C, allow_tf32=True)
@@ -901,9 +897,6 @@ def _fused_2d_scan_backward(
         except Exception:
             pass
 
-    batch_size, H, W, inner_dim = x.shape
-    n_heads, state_dim, _ = W_B.shape
-
     BLOCK_H = max(16, triton.next_power_of_2(H))
     BLOCK_W = max(16, triton.next_power_of_2(W))
     BLOCK_N = max(16, triton.next_power_of_2(state_dim))
@@ -1025,23 +1018,38 @@ def _fused_2d_scan_backward(
         torch.cuda.current_stream().wait_stream(stream_h)
         torch.cuda.current_stream().wait_stream(stream_v)
 
-    # Now PyTorch computes weight gradients and input projection gradients using efficient cuBLAS
+    # --- Weight & input projection gradients via explicit matmul ---
     x_bf16 = x
     grad_B_bf16 = grad_B_out.to(x_bf16.dtype)  # (B, H, W, n_heads, state_dim)
     grad_C_bf16 = grad_C_out.to(x_bf16.dtype)
     grad_dt_bf16 = grad_dt_out.permute(0, 2, 3, 1).to(x_bf16.dtype)  # (B, H, W, n_heads)
 
-    # Weight Gradients
-    grad_W_B = torch.einsum("bhwd,bhwns->nsd", x_bf16, grad_B_bf16)
-    grad_W_C = torch.einsum("bhwd,bhwns->nsd", x_bf16, grad_C_bf16)
-    grad_W_dt = torch.einsum("bhwd,bhwn->nd", x_bf16, grad_dt_bf16)
+    # Flatten spatial dims for matmul: (B*H*W, D) and (B*H*W, n_heads*state_dim)
+    bhw = batch_size * H * W
+    x_flat = x_bf16.reshape(bhw, inner_dim)  # (BHW, D)
+    gB_flat = grad_B_bf16.reshape(bhw, n_heads * state_dim)  # (BHW, N*S)
+    gC_flat = grad_C_bf16.reshape(bhw, n_heads * state_dim)  # (BHW, N*S)
+    gdt_flat = grad_dt_bf16.reshape(bhw, n_heads)  # (BHW, N)
 
-    # Input Projection Gradients
-    grad_x_proj = (
-        torch.einsum("bhwns,nsd->bhwd", grad_B_bf16, W_B)
-        + torch.einsum("bhwns,nsd->bhwd", grad_C_bf16, W_C)
-        + torch.einsum("bhwn,nd->bhwd", grad_dt_bf16, W_dt)
+    # Use torch.matmul instead of @ to be explicit
+    # Weight gradients: (D, N*S) via (D, BHW) @ (BHW, N*S)
+    grad_W_B = (
+        torch.matmul(x_flat.T, gB_flat).reshape(inner_dim, n_heads, state_dim).permute(1, 2, 0)
     )
+    grad_W_C = (
+        torch.matmul(x_flat.T, gC_flat).reshape(inner_dim, n_heads, state_dim).permute(1, 2, 0)
+    )
+    grad_W_dt = torch.matmul(x_flat.T, gdt_flat).reshape(inner_dim, n_heads).T  # (N, D)
+
+    # Input projection gradients: (BHW, D) via (BHW, N*S) @ (N*S, D)
+    W_B_flat = W_B.reshape(n_heads * state_dim, inner_dim)  # (N*S, D)
+    W_C_flat = W_C.reshape(n_heads * state_dim, inner_dim)  # (N*S, D)
+    grad_x_proj = (
+        torch.matmul(gB_flat, W_B_flat)
+        + torch.matmul(gC_flat, W_C_flat)
+        + torch.matmul(gdt_flat, W_dt)
+    )
+    grad_x_proj = grad_x_proj.reshape(batch_size, H, W, inner_dim)
 
     grad_x += grad_x_proj
 

@@ -279,12 +279,13 @@ class _FP8LinearFunction(torch.autograd.Function):
         grad_output: torch.Tensor,
     ) -> tuple[torch.Tensor | None, ...]:
         x, weight, bias = ctx.saved_tensors
-        grad_output_f = grad_output.float()
 
         # Standard matmul backward (STE: treat quantization as identity)
-        grad_x = torch.matmul(grad_output_f, weight.float())  # (M, K)
-        grad_w = torch.matmul(grad_output_f.T, x.float())  # (N, K)
-        grad_b = grad_output_f.sum(0) if bias is not None else None
+        # We perform the backward pass in the incoming gradient's dtype (e.g. bfloat16)
+        # to utilize fast bf16_s16816gemm TensorCores instead of slow s1688gemm TF32.
+        grad_x = torch.matmul(grad_output, weight.to(grad_output.dtype))  # (M, K)
+        grad_w = torch.matmul(grad_output.T, x.to(grad_output.dtype))  # (N, K)
+        grad_b = grad_output.sum(0) if bias is not None else None
 
         return grad_x.to(x.dtype), grad_w.to(weight.dtype), grad_b, None
 
