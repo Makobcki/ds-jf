@@ -348,13 +348,7 @@ class SparseGlobalAttention(nn.Module):
         self.proj_seq_len = proj_seq_len
         self.inner_dim = num_heads * head_dim
 
-        self.q_proj = nn.Linear(dim, self.inner_dim, bias=False)
-        self.k_proj = nn.Linear(dim, self.inner_dim, bias=False)
-        self.v_proj = nn.Linear(dim, self.inner_dim, bias=False)
-
-        # Key-Value projection matrices for sequence dimension reduction (Linformer-style)
-        # Using lightweight sequence reduction pooling to avoid O(N*K) memory bandwidth.
-        self.pool = nn.AdaptiveAvgPool1d(self.proj_seq_len)
+        self.qkv_proj = nn.Linear(dim, 3 * self.inner_dim, bias=False)
 
         self.out_proj = nn.Linear(self.inner_dim, dim, bias=False)
         self.scale = 1.0 / math.sqrt(self.head_dim)
@@ -375,35 +369,34 @@ class SparseGlobalAttention(nn.Module):
         h = self.num_heads
 
         # Compute Q, K, V
-        q = self.q_proj(x)  # (B, N, h * d)
-        k = self.k_proj(x)  # (B, N, h * d)
-        v = self.v_proj(x)  # (B, N, h * d)
+        qkv = self.qkv_proj(x)
+        q, k, v = qkv.chunk(3, dim=-1)
 
-        # Reshape Q: (B, h, N, d)
-        q = q.view(batch_size, seq_len, h, self.head_dim).permute(0, 2, 1, 3).contiguous()
+        # Reshape to (B, h, N, d)
+        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
 
-        # Transpose K, V for sequence projection: (B, h, d, N)
-        k_trans = k.view(batch_size, seq_len, h, self.head_dim).permute(0, 2, 3, 1).contiguous()
-        v_trans = v.view(batch_size, seq_len, h, self.head_dim).permute(0, 2, 3, 1).contiguous()
+        # Tensor Core friendly strided pooling without memory copies or layout changes
+        # Instead of AdaptiveAvgPool1d on (B*h, d, N), we reshape N into (K, stride) and mean pool
+        if seq_len > self.proj_seq_len and seq_len % self.proj_seq_len == 0:
+            stride = seq_len // self.proj_seq_len
+            k_proj = k.view(batch_size, h, self.proj_seq_len, stride, self.head_dim).mean(dim=3)
+            v_proj = v.view(batch_size, h, self.proj_seq_len, stride, self.head_dim).mean(dim=3)
+        elif seq_len <= self.proj_seq_len:
+            k_proj = k
+            v_proj = v
+        else:
+            # Fallback for non-divisible sequences (rare for image patches)
+            k_trans = k.transpose(2, 3).reshape(batch_size * h, self.head_dim, seq_len)
+            v_trans = v.transpose(2, 3).reshape(batch_size * h, self.head_dim, seq_len)
+            k_proj = F.adaptive_avg_pool1d(k_trans, self.proj_seq_len)
+            v_proj = F.adaptive_avg_pool1d(v_trans, self.proj_seq_len)
+            k_proj = k_proj.view(batch_size, h, self.head_dim, self.proj_seq_len).transpose(2, 3)
+            v_proj = v_proj.view(batch_size, h, self.head_dim, self.proj_seq_len).transpose(2, 3)
 
-        # Apply AdaptiveAvgPool1d which expects 3D inputs: (batch_size * h, d, N)
-        k_trans = k_trans.reshape(batch_size * h, self.head_dim, seq_len)
-        v_trans = v_trans.reshape(batch_size * h, self.head_dim, seq_len)
-
-        k_proj = self.pool(k_trans)
-        v_proj = self.pool(v_trans)
-
-        # Reshape back to (B, h, K, d) and make contiguous for Tensor Cores
-        k_proj = (
-            k_proj.view(batch_size, h, self.head_dim, self.proj_seq_len)
-            .permute(0, 1, 3, 2)
-            .contiguous()
-        )
-        v_proj = (
-            v_proj.view(batch_size, h, self.head_dim, self.proj_seq_len)
-            .permute(0, 1, 3, 2)
-            .contiguous()
-        )
+        k_proj = k_proj.contiguous()
+        v_proj = v_proj.contiguous()
 
         # We ignore the `mask` argument to ensure FlashAttention is selected unconditionally,
         # since padding masks are not critical for global context pooling here and break broadcasting.
