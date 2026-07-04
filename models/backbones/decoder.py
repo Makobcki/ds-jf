@@ -1,24 +1,7 @@
 """Latent Decoder architecture for image reconstruction."""
 
-import typing
-
 import torch
 import torch.nn as nn
-
-
-class SmoothedConvTranspose2d(nn.ConvTranspose2d):
-    """ConvTranspose2d with built-in parameter-free smoothing.
-
-    Prevents checkerboard artifacts without altering state_dict keys,
-    maintaining compatibility with pre-trained checkpoints.
-    """
-
-    def forward(self, input: torch.Tensor, output_size: typing.Any = None) -> torch.Tensor:
-        out = super().forward(input, output_size)
-        # Apply parameter-free smoothing to mitigate checkerboard artifacts
-        return torch.nn.functional.avg_pool2d(
-            out, kernel_size=3, stride=1, padding=1, count_include_pad=False
-        )
 
 
 class LatentDecoder(nn.Module):
@@ -50,10 +33,10 @@ class LatentDecoder(nn.Module):
             nn.Conv2d(spatial_dim, base_dim * 4, kernel_size=3, padding=1),
             nn.SiLU(),
             # Upsample 2x
-            SmoothedConvTranspose2d(base_dim * 4, base_dim * 2, kernel_size=4, stride=2, padding=1),
+            nn.ConvTranspose2d(base_dim * 4, base_dim * 2, kernel_size=4, stride=2, padding=1),
             nn.SiLU(),
             # Upsample 4x
-            SmoothedConvTranspose2d(base_dim * 2, base_dim, kernel_size=4, stride=2, padding=1),
+            nn.ConvTranspose2d(base_dim * 2, base_dim, kernel_size=4, stride=2, padding=1),
             nn.SiLU(),
             nn.Conv2d(base_dim, out_channels, kernel_size=3, padding=1),
             nn.Tanh(),  # Project to [-1, 1] range
@@ -68,4 +51,20 @@ class LatentDecoder(nn.Module):
         Returns:
             Reconstructed images of shape (B, 3, H, W).
         """
-        return self.decoder(spatial_latents)
+        out = self.decoder(spatial_latents)
+
+        # Apply parameter-free mild anti-checkerboard filter to the final RGB output
+        # to remove high-frequency grid artifacts without excessive blurring.
+        # Kernel [1, 2, 1] / 4 perfectly zeroes out the Nyquist frequency.
+        if out.shape[-1] > 4:
+            kernel_1d = torch.tensor([1.0, 2.0, 1.0], dtype=out.dtype, device=out.device) / 4.0
+            kernel_2d = (kernel_1d.unsqueeze(1) @ kernel_1d.unsqueeze(0)).view(1, 1, 3, 3)
+            kernel_2d = kernel_2d.repeat(self.out_channels, 1, 1, 1)
+            # Use groups=out_channels for per-channel filtering
+            out_filtered = torch.nn.functional.conv2d(
+                out, kernel_2d, padding=1, groups=self.out_channels
+            )
+            # Tanh clipping preservation
+            out = out_filtered.clamp(-1.0, 1.0)
+
+        return out

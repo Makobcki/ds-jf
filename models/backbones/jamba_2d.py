@@ -805,20 +805,6 @@ class TimeStepEmbedding(nn.Module):
         return self.mlp(emb)
 
 
-class SmoothedConvTranspose2d(nn.ConvTranspose2d):
-    """ConvTranspose2d with built-in parameter-free smoothing.
-
-    Prevents checkerboard artifacts without altering state_dict keys,
-    maintaining compatibility with pre-trained checkpoints.
-    """
-
-    def forward(self, input: torch.Tensor, output_size: typing.Any = None) -> torch.Tensor:
-        out = super().forward(input, output_size)
-        return torch.nn.functional.avg_pool2d(
-            out, kernel_size=3, stride=1, padding=1, count_include_pad=False
-        )
-
-
 class DualSpaceJambaFlow(nn.Module):
     """Wrapper model class that embeds input latents, integrates time step and text conditioning, runs the Jamba-2D backbone, and projects back."""
 
@@ -850,8 +836,11 @@ class DualSpaceJambaFlow(nn.Module):
         self.text_proj = nn.Linear(1024, self.dim)
 
         # Output projection: projects dim back to patches
-        self.output_proj = SmoothedConvTranspose2d(
-            self.dim, latent_channels, kernel_size=patch_size, stride=patch_size
+        self.output_proj = nn.Sequential(
+            nn.ConvTranspose2d(
+                self.dim, latent_channels, kernel_size=patch_size, stride=patch_size
+            ),
+            nn.Conv2d(latent_channels, latent_channels, kernel_size=3, padding=1),
         )
 
     def forward(
