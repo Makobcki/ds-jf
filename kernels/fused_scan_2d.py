@@ -8,15 +8,40 @@ import triton.language as tl
 
 @triton.jit
 def _fused_2d_scan_fwd_h_kernel(
-    x_ptr, A_ptr, W_B_ptr, W_C_ptr, W_dt_ptr, dt_bias_ptr, y_ptr,
-    H, W, state_dim, head_dim, inner_dim,
-    stride_b_x, stride_h_x, stride_w_x, stride_d_x,
-    stride_nh_wb, stride_st_wb, stride_d_wb,
-    stride_nh_wc, stride_st_wc, stride_d_wc,
-    stride_nh_wdt, stride_d_wdt,
-    stride_b_y, stride_h_y, stride_w_y, stride_nh_y, stride_hd_y,
-    BLOCK_H: tl.constexpr, BLOCK_W: tl.constexpr,
-    BLOCK_N: tl.constexpr, BLOCK_P: tl.constexpr, BLOCK_D: tl.constexpr,
+    x_ptr,
+    A_ptr,
+    W_B_ptr,
+    W_C_ptr,
+    W_dt_ptr,
+    dt_bias_ptr,
+    y_ptr,
+    H,
+    W,
+    state_dim,
+    head_dim,
+    inner_dim,
+    stride_b_x,
+    stride_h_x,
+    stride_w_x,
+    stride_d_x,
+    stride_nh_wb,
+    stride_st_wb,
+    stride_d_wb,
+    stride_nh_wc,
+    stride_st_wc,
+    stride_d_wc,
+    stride_nh_wdt,
+    stride_d_wdt,
+    stride_b_y,
+    stride_h_y,
+    stride_w_y,
+    stride_nh_y,
+    stride_hd_y,
+    BLOCK_H: tl.constexpr,
+    BLOCK_W: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_P: tl.constexpr,
+    BLOCK_D: tl.constexpr,
     HAS_DT_BIAS: tl.constexpr,
 ):
     batch_idx = tl.program_id(0)
@@ -46,13 +71,27 @@ def _fused_2d_scan_fwd_h_kernel(
         offs_d = d_base + tl.arange(0, BLOCK_D)
         mask_d = offs_d < inner_dim
 
-        x_ptrs_proj = x_base + h * stride_h_x + offs_w[:, None] * stride_w_x + offs_d[None, :] * stride_d_x
-        x_proj = tl.load(x_ptrs_proj, mask=mask_w[:, None] & mask_d[None, :], other=0.0).to(tl.float32)
+        x_ptrs_proj = (
+            x_base + h * stride_h_x + offs_w[:, None] * stride_w_x + offs_d[None, :] * stride_d_x
+        )
+        x_proj = tl.load(x_ptrs_proj, mask=mask_w[:, None] & mask_d[None, :], other=0.0).to(
+            tl.float32
+        )
 
-        W_B_ptrs = W_B_ptr + head_idx * stride_nh_wb + offs_n[None, :] * stride_st_wb + offs_d[:, None] * stride_d_wb
+        W_B_ptrs = (
+            W_B_ptr
+            + head_idx * stride_nh_wb
+            + offs_n[None, :] * stride_st_wb
+            + offs_d[:, None] * stride_d_wb
+        )
         W_B = tl.load(W_B_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
 
-        W_C_ptrs = W_C_ptr + head_idx * stride_nh_wc + offs_n[None, :] * stride_st_wc + offs_d[:, None] * stride_d_wc
+        W_C_ptrs = (
+            W_C_ptr
+            + head_idx * stride_nh_wc
+            + offs_n[None, :] * stride_st_wc
+            + offs_d[:, None] * stride_d_wc
+        )
         W_C = tl.load(W_C_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
 
         W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
@@ -64,7 +103,12 @@ def _fused_2d_scan_fwd_h_kernel(
 
     dt += dt_bias
 
-    x_ssm_ptrs = x_base + h * stride_h_x + offs_w[:, None] * stride_w_x + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    x_ssm_ptrs = (
+        x_base
+        + h * stride_h_x
+        + offs_w[:, None] * stride_w_x
+        + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    )
     x = tl.load(x_ssm_ptrs, mask=mask_w[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
 
     dt_soft = tl.where(dt > 20.0, dt, tl.log(1.0 + tl.exp(dt)))
@@ -88,17 +132,43 @@ def _fused_2d_scan_fwd_h_kernel(
     y_ptrs = y_base + h * stride_h_y + offs_w[:, None] * stride_w_y + offs_p[None, :] * stride_hd_y
     tl.atomic_add(y_ptrs, y_h, mask=mask_w[:, None] & mask_p[None, :])
 
+
 @triton.jit
 def _fused_2d_scan_fwd_v_kernel(
-    x_ptr, A_ptr, W_B_ptr, W_C_ptr, W_dt_ptr, dt_bias_ptr, y_ptr,
-    H, W, state_dim, head_dim, inner_dim,
-    stride_b_x, stride_h_x, stride_w_x, stride_d_x,
-    stride_nh_wb, stride_st_wb, stride_d_wb,
-    stride_nh_wc, stride_st_wc, stride_d_wc,
-    stride_nh_wdt, stride_d_wdt,
-    stride_b_y, stride_h_y, stride_w_y, stride_nh_y, stride_hd_y,
-    BLOCK_H: tl.constexpr, BLOCK_W: tl.constexpr,
-    BLOCK_N: tl.constexpr, BLOCK_P: tl.constexpr, BLOCK_D: tl.constexpr,
+    x_ptr,
+    A_ptr,
+    W_B_ptr,
+    W_C_ptr,
+    W_dt_ptr,
+    dt_bias_ptr,
+    y_ptr,
+    H,
+    W,
+    state_dim,
+    head_dim,
+    inner_dim,
+    stride_b_x,
+    stride_h_x,
+    stride_w_x,
+    stride_d_x,
+    stride_nh_wb,
+    stride_st_wb,
+    stride_d_wb,
+    stride_nh_wc,
+    stride_st_wc,
+    stride_d_wc,
+    stride_nh_wdt,
+    stride_d_wdt,
+    stride_b_y,
+    stride_h_y,
+    stride_w_y,
+    stride_nh_y,
+    stride_hd_y,
+    BLOCK_H: tl.constexpr,
+    BLOCK_W: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_P: tl.constexpr,
+    BLOCK_D: tl.constexpr,
     HAS_DT_BIAS: tl.constexpr,
 ):
     batch_idx = tl.program_id(0)
@@ -128,13 +198,27 @@ def _fused_2d_scan_fwd_v_kernel(
         offs_d = d_base + tl.arange(0, BLOCK_D)
         mask_d = offs_d < inner_dim
 
-        x_ptrs_proj = x_base + offs_h[:, None] * stride_h_x + w * stride_w_x + offs_d[None, :] * stride_d_x
-        x_proj = tl.load(x_ptrs_proj, mask=mask_h[:, None] & mask_d[None, :], other=0.0).to(tl.float32)
+        x_ptrs_proj = (
+            x_base + offs_h[:, None] * stride_h_x + w * stride_w_x + offs_d[None, :] * stride_d_x
+        )
+        x_proj = tl.load(x_ptrs_proj, mask=mask_h[:, None] & mask_d[None, :], other=0.0).to(
+            tl.float32
+        )
 
-        W_B_ptrs = W_B_ptr + head_idx * stride_nh_wb + offs_n[None, :] * stride_st_wb + offs_d[:, None] * stride_d_wb
+        W_B_ptrs = (
+            W_B_ptr
+            + head_idx * stride_nh_wb
+            + offs_n[None, :] * stride_st_wb
+            + offs_d[:, None] * stride_d_wb
+        )
         W_B = tl.load(W_B_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
 
-        W_C_ptrs = W_C_ptr + head_idx * stride_nh_wc + offs_n[None, :] * stride_st_wc + offs_d[:, None] * stride_d_wc
+        W_C_ptrs = (
+            W_C_ptr
+            + head_idx * stride_nh_wc
+            + offs_n[None, :] * stride_st_wc
+            + offs_d[:, None] * stride_d_wc
+        )
         W_C = tl.load(W_C_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
 
         W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
@@ -146,7 +230,12 @@ def _fused_2d_scan_fwd_v_kernel(
 
     dt += dt_bias
 
-    x_ssm_ptrs = x_base + offs_h[:, None] * stride_h_x + w * stride_w_x + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    x_ssm_ptrs = (
+        x_base
+        + offs_h[:, None] * stride_h_x
+        + w * stride_w_x
+        + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    )
     x = tl.load(x_ssm_ptrs, mask=mask_h[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
 
     dt_soft = tl.where(dt > 20.0, dt, tl.log(1.0 + tl.exp(dt)))
@@ -170,19 +259,54 @@ def _fused_2d_scan_fwd_v_kernel(
     y_ptrs = y_base + offs_h[:, None] * stride_h_y + w * stride_w_y + offs_p[None, :] * stride_hd_y
     tl.atomic_add(y_ptrs, y_v, mask=mask_h[:, None] & mask_p[None, :])
 
+
 @triton.jit
 def _fused_2d_scan_bwd_h_kernel(
-    x_ptr, A_ptr, W_B_ptr, W_C_ptr, W_dt_ptr, dt_bias_ptr,
-    grad_y_ptr, grad_x_ptr, grad_A_ptr, grad_B_out_ptr, grad_C_out_ptr, grad_dt_out_ptr, grad_dt_bias_ptr,
-    H, W, state_dim, head_dim, inner_dim,
-    stride_b_x, stride_h_x, stride_w_x, stride_d_x,
-    stride_nh_wb, stride_st_wb, stride_d_wb,
-    stride_nh_wc, stride_st_wc, stride_d_wc,
-    stride_nh_wdt, stride_d_wdt,
-    stride_b_y, stride_h_y, stride_w_y, stride_nh_y, stride_hd_y,
-    stride_b_gb, stride_h_gb, stride_w_gb, stride_nh_gb, stride_st_gb,
-    BLOCK_H: tl.constexpr, BLOCK_W: tl.constexpr,
-    BLOCK_N: tl.constexpr, BLOCK_P: tl.constexpr, BLOCK_D: tl.constexpr,
+    x_ptr,
+    A_ptr,
+    W_B_ptr,
+    W_C_ptr,
+    W_dt_ptr,
+    dt_bias_ptr,
+    grad_y_ptr,
+    grad_x_ptr,
+    grad_A_ptr,
+    grad_B_out_ptr,
+    grad_C_out_ptr,
+    grad_dt_out_ptr,
+    grad_dt_bias_ptr,
+    H,
+    W,
+    state_dim,
+    head_dim,
+    inner_dim,
+    stride_b_x,
+    stride_h_x,
+    stride_w_x,
+    stride_d_x,
+    stride_nh_wb,
+    stride_st_wb,
+    stride_d_wb,
+    stride_nh_wc,
+    stride_st_wc,
+    stride_d_wc,
+    stride_nh_wdt,
+    stride_d_wdt,
+    stride_b_y,
+    stride_h_y,
+    stride_w_y,
+    stride_nh_y,
+    stride_hd_y,
+    stride_b_gb,
+    stride_h_gb,
+    stride_w_gb,
+    stride_nh_gb,
+    stride_st_gb,
+    BLOCK_H: tl.constexpr,
+    BLOCK_W: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_P: tl.constexpr,
+    BLOCK_D: tl.constexpr,
     HAS_DT_BIAS: tl.constexpr,
 ):
     batch_idx = tl.program_id(0)
@@ -213,13 +337,27 @@ def _fused_2d_scan_bwd_h_kernel(
         offs_d = d_base + tl.arange(0, BLOCK_D)
         mask_d = offs_d < inner_dim
 
-        x_ptrs_proj = x_base + h * stride_h_x + offs_w[:, None] * stride_w_x + offs_d[None, :] * stride_d_x
-        x_proj = tl.load(x_ptrs_proj, mask=mask_w[:, None] & mask_d[None, :], other=0.0).to(tl.float32)
+        x_ptrs_proj = (
+            x_base + h * stride_h_x + offs_w[:, None] * stride_w_x + offs_d[None, :] * stride_d_x
+        )
+        x_proj = tl.load(x_ptrs_proj, mask=mask_w[:, None] & mask_d[None, :], other=0.0).to(
+            tl.float32
+        )
 
-        W_B_ptrs = W_B_ptr + head_idx * stride_nh_wb + offs_n[None, :] * stride_st_wb + offs_d[:, None] * stride_d_wb
+        W_B_ptrs = (
+            W_B_ptr
+            + head_idx * stride_nh_wb
+            + offs_n[None, :] * stride_st_wb
+            + offs_d[:, None] * stride_d_wb
+        )
         W_B = tl.load(W_B_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
 
-        W_C_ptrs = W_C_ptr + head_idx * stride_nh_wc + offs_n[None, :] * stride_st_wc + offs_d[:, None] * stride_d_wc
+        W_C_ptrs = (
+            W_C_ptr
+            + head_idx * stride_nh_wc
+            + offs_n[None, :] * stride_st_wc
+            + offs_d[:, None] * stride_d_wc
+        )
         W_C = tl.load(W_C_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
 
         W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
@@ -231,10 +369,17 @@ def _fused_2d_scan_bwd_h_kernel(
 
     dt += dt_bias
 
-    x_ssm_ptrs = x_base + h * stride_h_x + offs_w[:, None] * stride_w_x + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    x_ssm_ptrs = (
+        x_base
+        + h * stride_h_x
+        + offs_w[:, None] * stride_w_x
+        + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    )
     x = tl.load(x_ssm_ptrs, mask=mask_w[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
 
-    grad_y_ptrs = grad_y_base + h * stride_h_y + offs_w[:, None] * stride_w_y + offs_p[None, :] * stride_hd_y
+    grad_y_ptrs = (
+        grad_y_base + h * stride_h_y + offs_w[:, None] * stride_w_y + offs_p[None, :] * stride_hd_y
+    )
     grad_y = tl.load(grad_y_ptrs, mask=mask_w[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
 
     dt_soft = tl.where(dt > 20.0, dt, tl.log(1.0 + tl.exp(dt)))
@@ -276,8 +421,12 @@ def _fused_2d_scan_bwd_h_kernel(
     grad_mask_fwd_term = grad_Attn * CB * mask_fwd
     grad_mask_bwd_term = grad_Attn * CB * mask_bwd
 
-    grad_dA_cumsum_fwd_pass = tl.sum(grad_mask_fwd_term, axis=1) - tl.sum(grad_mask_fwd_term, axis=0)
-    grad_dA_cumsum_bwd_pass = -tl.sum(grad_mask_bwd_term, axis=1) + tl.sum(grad_mask_bwd_term, axis=0)
+    grad_dA_cumsum_fwd_pass = tl.sum(grad_mask_fwd_term, axis=1) - tl.sum(
+        grad_mask_fwd_term, axis=0
+    )
+    grad_dA_cumsum_bwd_pass = -tl.sum(grad_mask_bwd_term, axis=1) + tl.sum(
+        grad_mask_bwd_term, axis=0
+    )
 
     grad_dA_cumsum = grad_dA_cumsum_fwd_pass + grad_dA_cumsum_bwd_pass
     grad_dA_cumsum_total = tl.sum(grad_dA_cumsum, axis=0)
@@ -289,40 +438,100 @@ def _fused_2d_scan_bwd_h_kernel(
 
     grad_dt = grad_dt_soft * dt_soft_grad
 
-    grad_B_ptrs = grad_B_out_ptr + batch_idx * stride_b_gb + h * stride_h_gb + offs_w[:, None] * stride_w_gb + head_idx * stride_nh_gb + offs_n[None, :] * stride_st_gb
+    grad_B_ptrs = (
+        grad_B_out_ptr
+        + batch_idx * stride_b_gb
+        + h * stride_h_gb
+        + offs_w[:, None] * stride_w_gb
+        + head_idx * stride_nh_gb
+        + offs_n[None, :] * stride_st_gb
+    )
     tl.atomic_add(grad_B_ptrs, grad_B, mask=mask_w[:, None] & mask_n[None, :])
 
-    grad_C_ptrs = grad_C_out_ptr + batch_idx * stride_b_gb + h * stride_h_gb + offs_w[:, None] * stride_w_gb + head_idx * stride_nh_gb + offs_n[None, :] * stride_st_gb
+    grad_C_ptrs = (
+        grad_C_out_ptr
+        + batch_idx * stride_b_gb
+        + h * stride_h_gb
+        + offs_w[:, None] * stride_w_gb
+        + head_idx * stride_nh_gb
+        + offs_n[None, :] * stride_st_gb
+    )
     tl.atomic_add(grad_C_ptrs, grad_C, mask=mask_w[:, None] & mask_n[None, :])
 
     n_heads = tl.num_programs(1)
     stride_b_gdt = n_heads * H * W
     stride_nh_gdt = H * W
     stride_h_gdt = W
-    grad_dt_ptrs = grad_dt_out_ptr + batch_idx * stride_b_gdt + head_idx * stride_nh_gdt + h * stride_h_gdt + offs_w
+    grad_dt_ptrs = (
+        grad_dt_out_ptr
+        + batch_idx * stride_b_gdt
+        + head_idx * stride_nh_gdt
+        + h * stride_h_gdt
+        + offs_w
+    )
     tl.atomic_add(grad_dt_ptrs, grad_dt, mask=mask_w)
 
     if HAS_DT_BIAS:
         tl.atomic_add(grad_dt_bias_ptr + head_idx, tl.sum(grad_dt, axis=0))
 
-    grad_x_ssm_ptrs = grad_x_base + h * stride_h_x + offs_w[:, None] * stride_w_x + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    grad_x_ssm_ptrs = (
+        grad_x_base
+        + h * stride_h_x
+        + offs_w[:, None] * stride_w_x
+        + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    )
     tl.atomic_add(grad_x_ssm_ptrs, grad_x_ssm, mask=mask_w[:, None] & mask_p[None, :])
 
     tl.atomic_add(grad_A_ptr + head_idx, grad_A_accum)
 
+
 @triton.jit
 def _fused_2d_scan_bwd_v_kernel(
-    x_ptr, A_ptr, W_B_ptr, W_C_ptr, W_dt_ptr, dt_bias_ptr,
-    grad_y_ptr, grad_x_ptr, grad_A_ptr, grad_B_out_ptr, grad_C_out_ptr, grad_dt_out_ptr, grad_dt_bias_ptr,
-    H, W, state_dim, head_dim, inner_dim,
-    stride_b_x, stride_h_x, stride_w_x, stride_d_x,
-    stride_nh_wb, stride_st_wb, stride_d_wb,
-    stride_nh_wc, stride_st_wc, stride_d_wc,
-    stride_nh_wdt, stride_d_wdt,
-    stride_b_y, stride_h_y, stride_w_y, stride_nh_y, stride_hd_y,
-    stride_b_gb, stride_h_gb, stride_w_gb, stride_nh_gb, stride_st_gb,
-    BLOCK_H: tl.constexpr, BLOCK_W: tl.constexpr,
-    BLOCK_N: tl.constexpr, BLOCK_P: tl.constexpr, BLOCK_D: tl.constexpr,
+    x_ptr,
+    A_ptr,
+    W_B_ptr,
+    W_C_ptr,
+    W_dt_ptr,
+    dt_bias_ptr,
+    grad_y_ptr,
+    grad_x_ptr,
+    grad_A_ptr,
+    grad_B_out_ptr,
+    grad_C_out_ptr,
+    grad_dt_out_ptr,
+    grad_dt_bias_ptr,
+    H,
+    W,
+    state_dim,
+    head_dim,
+    inner_dim,
+    stride_b_x,
+    stride_h_x,
+    stride_w_x,
+    stride_d_x,
+    stride_nh_wb,
+    stride_st_wb,
+    stride_d_wb,
+    stride_nh_wc,
+    stride_st_wc,
+    stride_d_wc,
+    stride_nh_wdt,
+    stride_d_wdt,
+    stride_b_y,
+    stride_h_y,
+    stride_w_y,
+    stride_nh_y,
+    stride_hd_y,
+    stride_b_gb,
+    stride_h_gb,
+    stride_w_gb,
+    stride_nh_gb,
+    stride_st_gb,
+    BLOCK_H: tl.constexpr,
+    BLOCK_W: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_P: tl.constexpr,
+    BLOCK_D: tl.constexpr,
     HAS_DT_BIAS: tl.constexpr,
 ):
     batch_idx = tl.program_id(0)
@@ -353,13 +562,27 @@ def _fused_2d_scan_bwd_v_kernel(
         offs_d = d_base + tl.arange(0, BLOCK_D)
         mask_d = offs_d < inner_dim
 
-        x_ptrs_proj = x_base + offs_h[:, None] * stride_h_x + w * stride_w_x + offs_d[None, :] * stride_d_x
-        x_proj = tl.load(x_ptrs_proj, mask=mask_h[:, None] & mask_d[None, :], other=0.0).to(tl.float32)
+        x_ptrs_proj = (
+            x_base + offs_h[:, None] * stride_h_x + w * stride_w_x + offs_d[None, :] * stride_d_x
+        )
+        x_proj = tl.load(x_ptrs_proj, mask=mask_h[:, None] & mask_d[None, :], other=0.0).to(
+            tl.float32
+        )
 
-        W_B_ptrs = W_B_ptr + head_idx * stride_nh_wb + offs_n[None, :] * stride_st_wb + offs_d[:, None] * stride_d_wb
+        W_B_ptrs = (
+            W_B_ptr
+            + head_idx * stride_nh_wb
+            + offs_n[None, :] * stride_st_wb
+            + offs_d[:, None] * stride_d_wb
+        )
         W_B = tl.load(W_B_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
 
-        W_C_ptrs = W_C_ptr + head_idx * stride_nh_wc + offs_n[None, :] * stride_st_wc + offs_d[:, None] * stride_d_wc
+        W_C_ptrs = (
+            W_C_ptr
+            + head_idx * stride_nh_wc
+            + offs_n[None, :] * stride_st_wc
+            + offs_d[:, None] * stride_d_wc
+        )
         W_C = tl.load(W_C_ptrs, mask=mask_n[None, :] & mask_d[:, None], other=0.0).to(tl.float32)
 
         W_dt_ptrs = W_dt_ptr + head_idx * stride_nh_wdt + offs_d * stride_d_wdt
@@ -371,10 +594,17 @@ def _fused_2d_scan_bwd_v_kernel(
 
     dt += dt_bias
 
-    x_ssm_ptrs = x_base + offs_h[:, None] * stride_h_x + w * stride_w_x + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    x_ssm_ptrs = (
+        x_base
+        + offs_h[:, None] * stride_h_x
+        + w * stride_w_x
+        + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    )
     x = tl.load(x_ssm_ptrs, mask=mask_h[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
 
-    grad_y_ptrs = grad_y_base + offs_h[:, None] * stride_h_y + w * stride_w_y + offs_p[None, :] * stride_hd_y
+    grad_y_ptrs = (
+        grad_y_base + offs_h[:, None] * stride_h_y + w * stride_w_y + offs_p[None, :] * stride_hd_y
+    )
     grad_y = tl.load(grad_y_ptrs, mask=mask_h[:, None] & mask_p[None, :], other=0.0).to(tl.float32)
 
     dt_soft = tl.where(dt > 20.0, dt, tl.log(1.0 + tl.exp(dt)))
@@ -429,26 +659,52 @@ def _fused_2d_scan_bwd_v_kernel(
 
     grad_dt = grad_dt_soft * dt_soft_grad
 
-    grad_B_ptrs = grad_B_out_ptr + batch_idx * stride_b_gb + offs_h[:, None] * stride_h_gb + w * stride_w_gb + head_idx * stride_nh_gb + offs_n[None, :] * stride_st_gb
+    grad_B_ptrs = (
+        grad_B_out_ptr
+        + batch_idx * stride_b_gb
+        + offs_h[:, None] * stride_h_gb
+        + w * stride_w_gb
+        + head_idx * stride_nh_gb
+        + offs_n[None, :] * stride_st_gb
+    )
     tl.atomic_add(grad_B_ptrs, grad_B, mask=mask_h[:, None] & mask_n[None, :])
 
-    grad_C_ptrs = grad_C_out_ptr + batch_idx * stride_b_gb + offs_h[:, None] * stride_h_gb + w * stride_w_gb + head_idx * stride_nh_gb + offs_n[None, :] * stride_st_gb
+    grad_C_ptrs = (
+        grad_C_out_ptr
+        + batch_idx * stride_b_gb
+        + offs_h[:, None] * stride_h_gb
+        + w * stride_w_gb
+        + head_idx * stride_nh_gb
+        + offs_n[None, :] * stride_st_gb
+    )
     tl.atomic_add(grad_C_ptrs, grad_C, mask=mask_h[:, None] & mask_n[None, :])
 
     n_heads = tl.num_programs(1)
     stride_b_gdt = n_heads * H * W
     stride_nh_gdt = H * W
     stride_h_gdt = W
-    grad_dt_ptrs = grad_dt_out_ptr + batch_idx * stride_b_gdt + head_idx * stride_nh_gdt + offs_h * stride_h_gdt + w
+    grad_dt_ptrs = (
+        grad_dt_out_ptr
+        + batch_idx * stride_b_gdt
+        + head_idx * stride_nh_gdt
+        + offs_h * stride_h_gdt
+        + w
+    )
     tl.atomic_add(grad_dt_ptrs, grad_dt, mask=mask_h)
 
     if HAS_DT_BIAS:
         tl.atomic_add(grad_dt_bias_ptr + head_idx, tl.sum(grad_dt, axis=0))
 
-    grad_x_ssm_ptrs = grad_x_base + offs_h[:, None] * stride_h_x + w * stride_w_x + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    grad_x_ssm_ptrs = (
+        grad_x_base
+        + offs_h[:, None] * stride_h_x
+        + w * stride_w_x
+        + (head_idx * head_dim + offs_p[None, :]) * stride_d_x
+    )
     tl.atomic_add(grad_x_ssm_ptrs, grad_x_ssm, mask=mask_h[:, None] & mask_p[None, :])
 
     tl.atomic_add(grad_A_ptr + head_idx, grad_A_accum)
+
 
 @torch.library.custom_op("ds_jf::fused_2d_scan_op", mutates_args=())
 def fused_2d_scan_op(
@@ -483,86 +739,91 @@ def fused_2d_scan_op(
     try:
         stream_h = torch.cuda.Stream()
         stream_v = torch.cuda.Stream()
-        
+
+        stream_h.wait_stream(torch.cuda.current_stream())
+        stream_v.wait_stream(torch.cuda.current_stream())
+
         with torch.cuda.stream(stream_h):
             _fused_2d_scan_fwd_h_kernel[grid_h](  # type: ignore
-                x, A, W_B, W_C, W_dt, dt_bias, y,
-                H, W, state_dim, head_dim, inner_dim,
-                x.stride(0), x.stride(1), x.stride(2), x.stride(3),
-                W_B.stride(0), W_B.stride(1), W_B.stride(2),
-                W_C.stride(0), W_C.stride(1), W_C.stride(2),
-                W_dt.stride(0), W_dt.stride(1),
-                y.stride(0), y.stride(1), y.stride(2), y.stride(3), y.stride(4),
-                BLOCK_H=BLOCK_H, BLOCK_W=BLOCK_W,
-                BLOCK_N=BLOCK_N, BLOCK_P=BLOCK_P, BLOCK_D=BLOCK_D,  # type: ignore
+                x,
+                A,
+                W_B,
+                W_C,
+                W_dt,
+                dt_bias,
+                y,
+                H,
+                W,
+                state_dim,
+                head_dim,
+                inner_dim,
+                x.stride(0),
+                x.stride(1),
+                x.stride(2),
+                x.stride(3),
+                W_B.stride(0),
+                W_B.stride(1),
+                W_B.stride(2),
+                W_C.stride(0),
+                W_C.stride(1),
+                W_C.stride(2),
+                W_dt.stride(0),
+                W_dt.stride(1),
+                y.stride(0),
+                y.stride(1),
+                y.stride(2),
+                y.stride(3),
+                y.stride(4),
+                BLOCK_H=BLOCK_H,
+                BLOCK_W=BLOCK_W,
+                BLOCK_N=BLOCK_N,
+                BLOCK_P=BLOCK_P,
+                BLOCK_D=BLOCK_D,  # type: ignore
                 HAS_DT_BIAS=dt_bias is not None,  # type: ignore
             )
-            
+
         with torch.cuda.stream(stream_v):
             _fused_2d_scan_fwd_v_kernel[grid_v](  # type: ignore
-                x, A, W_B, W_C, W_dt, dt_bias, y,
-                H, W, state_dim, head_dim, inner_dim,
-                x.stride(0), x.stride(1), x.stride(2), x.stride(3),
-                W_B.stride(0), W_B.stride(1), W_B.stride(2),
-                W_C.stride(0), W_C.stride(1), W_C.stride(2),
-                W_dt.stride(0), W_dt.stride(1),
-                y.stride(0), y.stride(1), y.stride(2), y.stride(3), y.stride(4),
-                BLOCK_H=BLOCK_H, BLOCK_W=BLOCK_W,
-                BLOCK_N=BLOCK_N, BLOCK_P=BLOCK_P, BLOCK_D=BLOCK_D,  # type: ignore
+                x,
+                A,
+                W_B,
+                W_C,
+                W_dt,
+                dt_bias,
+                y,
+                H,
+                W,
+                state_dim,
+                head_dim,
+                inner_dim,
+                x.stride(0),
+                x.stride(1),
+                x.stride(2),
+                x.stride(3),
+                W_B.stride(0),
+                W_B.stride(1),
+                W_B.stride(2),
+                W_C.stride(0),
+                W_C.stride(1),
+                W_C.stride(2),
+                W_dt.stride(0),
+                W_dt.stride(1),
+                y.stride(0),
+                y.stride(1),
+                y.stride(2),
+                y.stride(3),
+                y.stride(4),
+                BLOCK_H=BLOCK_H,
+                BLOCK_W=BLOCK_W,
+                BLOCK_N=BLOCK_N,
+                BLOCK_P=BLOCK_P,
+                BLOCK_D=BLOCK_D,  # type: ignore
                 HAS_DT_BIAS=dt_bias is not None,  # type: ignore
             )
-            
+
         torch.cuda.current_stream().wait_stream(stream_h)
         torch.cuda.current_stream().wait_stream(stream_v)
 
-    except Exception as e:
-        if "data pointer" in str(e) or "FakeTensor" in str(e) or "Functional" in str(e):
-            return y
-        try:
-            return naive_ssd_reference_2d(x, A, W_B, W_C, W_dt, dt_bias, head_dim).clone()
-        except Exception:
-            raise e from None
-
-    return y
-
-    try:
-        _fused_2d_scan_kernel[grid](  # type: ignore
-            x,
-            A,
-            W_B,
-            W_C,
-            W_dt,
-            dt_bias,
-            y,
-            H,
-            W,
-            state_dim,
-            head_dim,
-            inner_dim,
-            x.stride(0),
-            x.stride(1),
-            x.stride(2),
-            x.stride(3),
-            W_B.stride(0),
-            W_B.stride(1),
-            W_B.stride(2),
-            W_C.stride(0),
-            W_C.stride(1),
-            W_C.stride(2),
-            W_dt.stride(0),
-            W_dt.stride(1),
-            y.stride(0),
-            y.stride(1),
-            y.stride(2),
-            y.stride(3),
-            y.stride(4),
-            BLOCK_H=BLOCK_H,
-            BLOCK_W=BLOCK_W,
-            BLOCK_N=BLOCK_N,
-            BLOCK_P=BLOCK_P,
-            BLOCK_D=BLOCK_D,  # type: ignore
-            HAS_DT_BIAS=dt_bias is not None,  # type: ignore
-        )
     except Exception as e:
         if "data pointer" in str(e) or "FakeTensor" in str(e) or "Functional" in str(e):
             return y
@@ -657,39 +918,110 @@ def _fused_2d_scan_backward(
     with contextlib.suppress(Exception):
         stream_h = torch.cuda.Stream()
         stream_v = torch.cuda.Stream()
-        
+
+        stream_h.wait_stream(torch.cuda.current_stream())
+        stream_v.wait_stream(torch.cuda.current_stream())
+
         with torch.cuda.stream(stream_h):
             _fused_2d_scan_bwd_h_kernel[grid_h](  # type: ignore
-                x, A, W_B, W_C, W_dt, dt_bias,
-                grad_y, grad_x, grad_A, grad_B_out, grad_C_out, grad_dt_out, grad_dt_bias,
-                H, W, state_dim, head_dim, inner_dim,
-                x.stride(0), x.stride(1), x.stride(2), x.stride(3),
-                W_B.stride(0), W_B.stride(1), W_B.stride(2),
-                W_C.stride(0), W_C.stride(1), W_C.stride(2),
-                W_dt.stride(0), W_dt.stride(1),
-                grad_y.stride(0), grad_y.stride(1), grad_y.stride(2), grad_y.stride(3), grad_y.stride(4),
-                grad_B_out.stride(0), grad_B_out.stride(1), grad_B_out.stride(2), grad_B_out.stride(3), grad_B_out.stride(4),
-                BLOCK_H=BLOCK_H, BLOCK_W=BLOCK_W,
-                BLOCK_N=BLOCK_N, BLOCK_P=BLOCK_P, BLOCK_D=BLOCK_D,  # type: ignore
+                x,
+                A,
+                W_B,
+                W_C,
+                W_dt,
+                dt_bias,
+                grad_y,
+                grad_x,
+                grad_A,
+                grad_B_out,
+                grad_C_out,
+                grad_dt_out,
+                grad_dt_bias,
+                H,
+                W,
+                state_dim,
+                head_dim,
+                inner_dim,
+                x.stride(0),
+                x.stride(1),
+                x.stride(2),
+                x.stride(3),
+                W_B.stride(0),
+                W_B.stride(1),
+                W_B.stride(2),
+                W_C.stride(0),
+                W_C.stride(1),
+                W_C.stride(2),
+                W_dt.stride(0),
+                W_dt.stride(1),
+                grad_y.stride(0),
+                grad_y.stride(1),
+                grad_y.stride(2),
+                grad_y.stride(3),
+                grad_y.stride(4),
+                grad_B_out.stride(0),
+                grad_B_out.stride(1),
+                grad_B_out.stride(2),
+                grad_B_out.stride(3),
+                grad_B_out.stride(4),
+                BLOCK_H=BLOCK_H,
+                BLOCK_W=BLOCK_W,
+                BLOCK_N=BLOCK_N,
+                BLOCK_P=BLOCK_P,
+                BLOCK_D=BLOCK_D,  # type: ignore
                 HAS_DT_BIAS=dt_bias is not None,  # type: ignore
             )
 
         with torch.cuda.stream(stream_v):
             _fused_2d_scan_bwd_v_kernel[grid_v](  # type: ignore
-                x, A, W_B, W_C, W_dt, dt_bias,
-                grad_y, grad_x, grad_A, grad_B_out, grad_C_out, grad_dt_out, grad_dt_bias,
-                H, W, state_dim, head_dim, inner_dim,
-                x.stride(0), x.stride(1), x.stride(2), x.stride(3),
-                W_B.stride(0), W_B.stride(1), W_B.stride(2),
-                W_C.stride(0), W_C.stride(1), W_C.stride(2),
-                W_dt.stride(0), W_dt.stride(1),
-                grad_y.stride(0), grad_y.stride(1), grad_y.stride(2), grad_y.stride(3), grad_y.stride(4),
-                grad_B_out.stride(0), grad_B_out.stride(1), grad_B_out.stride(2), grad_B_out.stride(3), grad_B_out.stride(4),
-                BLOCK_H=BLOCK_H, BLOCK_W=BLOCK_W,
-                BLOCK_N=BLOCK_N, BLOCK_P=BLOCK_P, BLOCK_D=BLOCK_D,  # type: ignore
+                x,
+                A,
+                W_B,
+                W_C,
+                W_dt,
+                dt_bias,
+                grad_y,
+                grad_x,
+                grad_A,
+                grad_B_out,
+                grad_C_out,
+                grad_dt_out,
+                grad_dt_bias,
+                H,
+                W,
+                state_dim,
+                head_dim,
+                inner_dim,
+                x.stride(0),
+                x.stride(1),
+                x.stride(2),
+                x.stride(3),
+                W_B.stride(0),
+                W_B.stride(1),
+                W_B.stride(2),
+                W_C.stride(0),
+                W_C.stride(1),
+                W_C.stride(2),
+                W_dt.stride(0),
+                W_dt.stride(1),
+                grad_y.stride(0),
+                grad_y.stride(1),
+                grad_y.stride(2),
+                grad_y.stride(3),
+                grad_y.stride(4),
+                grad_B_out.stride(0),
+                grad_B_out.stride(1),
+                grad_B_out.stride(2),
+                grad_B_out.stride(3),
+                grad_B_out.stride(4),
+                BLOCK_H=BLOCK_H,
+                BLOCK_W=BLOCK_W,
+                BLOCK_N=BLOCK_N,
+                BLOCK_P=BLOCK_P,
+                BLOCK_D=BLOCK_D,  # type: ignore
                 HAS_DT_BIAS=dt_bias is not None,  # type: ignore
             )
-        
+
         torch.cuda.current_stream().wait_stream(stream_h)
         torch.cuda.current_stream().wait_stream(stream_v)
 
