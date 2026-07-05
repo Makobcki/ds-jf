@@ -708,7 +708,7 @@ class Jamba2DBackbone(nn.Module):
                         w,
                         None,
                         None,
-                        use_reentrant=True,
+                        use_reentrant=False,
                     )
                     if r_loss is not None:
                         router_losses.append(r_loss)
