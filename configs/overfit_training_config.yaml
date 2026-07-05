@@ -15,6 +15,7 @@ training:
   flow_matching:
     sigma_min: 1.0e-4
     path_type: "linear"
+    time_sampling: "logit-normal"
 
   overfitting:
     steps: 10

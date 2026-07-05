@@ -24,9 +24,10 @@ training:
   flow_matching:
     sigma_min: 1.0e-4
     path_type: "linear"  # Straight-line ODE trajectory
+    time_sampling: "logit-normal"
 
   overfitting:
-    steps: 4000
+    steps: 1000
     lr: 5.0e-4
 
   ema:
