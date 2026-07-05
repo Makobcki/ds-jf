@@ -230,6 +230,8 @@ def main() -> None:
                 "Resumed at epoch %d, global_step %d", start_epoch, ckpt_info["global_step"]
             )
 
+        ema_freq = train_cfg["training"].get("ema_update_every", 0)
+
         trainer = BaseFlowTrainer(
             pipeline=pipeline,
             dataloader=dataloader,
@@ -243,6 +245,7 @@ def main() -> None:
             total_steps=num_training_steps,
             tensorboard_dir=tensorboard_dir,
             ema=ema,
+            ema_update_every=ema_freq,
         )
 
         trainer_instance = trainer

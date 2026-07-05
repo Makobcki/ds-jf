@@ -61,12 +61,17 @@ class EMAModel:
         decay = self._get_decay()
         self.step_count += 1
 
-        for shadow, param in zip(
-            self.shadow_params,
-            (p for p in self.model.parameters() if p.requires_grad),
-            strict=False,
-        ):
-            shadow.lerp_(param.data, 1.0 - decay)
+        active_params = [p.data for p in self.model.parameters() if p.requires_grad]
+
+        if hasattr(torch, "_foreach_lerp_"):
+            torch._foreach_lerp_(self.shadow_params, active_params, weight=1.0 - decay)  # pyright: ignore[reportPrivateImportUsage, reportAttributeAccessIssue]
+        else:
+            for shadow, param in zip(
+                self.shadow_params,
+                active_params,
+                strict=False,
+            ):
+                shadow.lerp_(param, 1.0 - decay)
 
     def apply_shadow(self) -> list[torch.Tensor]:
         """Copies shadow parameters into the model, returning original params.

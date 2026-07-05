@@ -38,6 +38,7 @@ class BaseFlowTrainer:
         total_steps: int | None = None,
         tensorboard_dir: str | None = None,
         ema: Any | None = None,
+        ema_update_every: int = 1,
     ) -> None:
         """Initializes the BaseFlowTrainer.
 
@@ -56,6 +57,7 @@ class BaseFlowTrainer:
             total_steps: Total number of training steps for ETA calculation.
             tensorboard_dir: Directory to save TensorBoard logs.
             ema: EMAModel instance for exponential moving average updates.
+            ema_update_every: Number of optimizer steps between EMA updates. 0 means once per epoch.
         """
         self.pipeline = pipeline
         self.grad_clip = grad_clip
@@ -73,6 +75,7 @@ class BaseFlowTrainer:
         self.profiler = None
         self.writer = None
         self.ema = ema
+        self.ema_update_every = ema_update_every
         self.log_every_n_seconds = 2.0
         import time
 
@@ -266,7 +269,11 @@ class BaseFlowTrainer:
                 self.optimizer.step()
                 self.optimizer.zero_grad(set_to_none=True)
 
-                if self.ema is not None:
+                if (
+                    self.ema is not None
+                    and self.ema_update_every > 0
+                    and self.global_step % self.ema_update_every == 0
+                ):
                     self.ema.update()
 
                 if self.lr_scheduler is not None:
@@ -396,7 +403,11 @@ class BaseFlowTrainer:
             self.optimizer.step()
             self.optimizer.zero_grad(set_to_none=True)
 
-            if self.ema is not None:
+            if (
+                self.ema is not None
+                and self.ema_update_every > 0
+                and self.global_step % self.ema_update_every == 0
+            ):
                 self.ema.update()
 
             if self.lr_scheduler is not None:
@@ -411,5 +422,8 @@ class BaseFlowTrainer:
 
         epoch_time = time.perf_counter() - epoch_start_time
         logger.info("Epoch %d finished in %.2fs", epoch + 1, epoch_time)
+
+        if self.ema is not None and self.ema_update_every == 0:
+            self.ema.update()
 
         return total_loss / max(1, num_batches * self.gradient_accumulation_steps)
