@@ -12,12 +12,15 @@ class LearnedScanRouter(nn.Module):
     and uses Gumbel-Softmax with Straight-Through Estimator for discrete gating.
     """
 
+    ema_routing_stats: torch.Tensor
+
     def __init__(
         self,
         in_channels: int,
         num_routes: int = 4,  # e.g., Horizontal, Vertical, Diagonal, Anti-diagonal
         hidden_dim: int = 64,
         temperature: float = 1.0,
+        ema_decay: float = 0.99,
     ) -> None:
         """Initializes the LearnedScanRouter.
 
@@ -26,11 +29,16 @@ class LearnedScanRouter(nn.Module):
             num_routes: Number of available scanning paths.
             hidden_dim: Hidden dimension of the controller network.
             temperature: Softmax/Gumbel temperature parameter.
+            ema_decay: Exponential moving average decay rate for routing statistics.
         """
         super().__init__()
         self.in_channels = in_channels
         self.num_routes = num_routes
         self.temperature = temperature
+        self.ema_decay = ema_decay
+
+        # Buffer for tracking EMA of route probabilities
+        self.register_buffer("ema_routing_stats", torch.ones(num_routes) / num_routes)
 
         # Lightweight pooling and MLP to map spatial features to route logits
         self.controller = nn.Sequential(
@@ -58,7 +66,16 @@ class LearnedScanRouter(nn.Module):
             # Compute Load Balancing Loss to prevent route collapse
             probs = F.softmax(logits, dim=-1)
             mean_probs = probs.mean(dim=0)
-            load_balancing_loss = self.num_routes * torch.sum(mean_probs**2) - 1.0
+
+            with torch.no_grad():
+                self.ema_routing_stats.copy_(
+                    self.ema_decay * self.ema_routing_stats + (1.0 - self.ema_decay) * mean_probs
+                )
+
+            # Target load balancing against long-term EMA to avoid high variance at small batch sizes
+            load_balancing_loss = (
+                self.num_routes * torch.sum(mean_probs * self.ema_routing_stats.detach()) - 1.0
+            )
         else:
             load_balancing_loss = torch.zeros(1, device=x.device, dtype=x.dtype).squeeze()
 
