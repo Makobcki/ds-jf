@@ -8,6 +8,8 @@ import torch.nn.functional as F
 class ContrastiveLoss(nn.Module):
     """CLIP-style InfoNCE Contrastive Loss to align image semantic features with text embeddings."""
 
+    temperature: torch.Tensor
+
     def __init__(self, temperature: float = 0.07) -> None:
         """Initializes the ContrastiveLoss module.
 
@@ -15,7 +17,7 @@ class ContrastiveLoss(nn.Module):
             temperature: Softmax temperature scaling parameter.
         """
         super().__init__()
-        self.temperature = nn.Parameter(torch.tensor(temperature))
+        self.register_buffer("temperature", torch.tensor(temperature))
 
     def forward(self, image_features: torch.Tensor, text_features: torch.Tensor) -> torch.Tensor:
         """Computes the symmetric contrastive loss.
