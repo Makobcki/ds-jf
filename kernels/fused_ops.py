@@ -811,7 +811,6 @@ def _fused_adaln_zero_gemm_fwd_kernel(
     tl.store(out_ptrs, acc.to(w_ptr.dtype.element_ty), mask=mask_m[:, None] & mask_n[None, :])
 
 
-@torch.compiler.allow_in_graph
 def fused_adaln_zero_op(
     x: torch.Tensor,
     scale: torch.Tensor,
@@ -822,15 +821,20 @@ def fused_adaln_zero_op(
 ) -> torch.Tensor:
     import torch.nn.functional as F
 
-    normalized = F.layer_norm(x, (x.shape[-1],), eps=1e-5)
-    modulated = normalized * (1 + scale) + shift
+    from kernels.fused_adaln import fused_adaln
+
+    if x.is_cuda and scale.is_cuda and shift.is_cuda and not torch.compiler.is_compiling():
+        modulated = fused_adaln(x, scale, shift)
+    else:
+        normalized = F.layer_norm(x, (x.shape[-1],), eps=1e-5)
+        modulated = normalized * (1 + scale) + shift
+
     out = modulated * gate if gate is not None else modulated
     if weight is not None:
         out = F.linear(out, weight, bias)
     return out
 
 
-@torch.compiler.allow_in_graph
 def fused_adaln_zero_mamba_first_layer(
     x: torch.Tensor,
     scale: torch.Tensor,
