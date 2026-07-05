@@ -242,6 +242,7 @@ def main() -> None:
             profiler_cfg=train_cfg["training"].get("logging", {}).get("profiler", {}),
             total_steps=num_training_steps,
             tensorboard_dir=tensorboard_dir,
+            ema=ema,
         )
 
         trainer_instance = trainer
@@ -282,7 +283,6 @@ def main() -> None:
         logger.info("Starting Pipeline training loop for %d epochs...", num_epochs)
         for epoch in range(start_epoch, num_epochs):
             avg_loss = trainer.train_epoch(epoch)
-            ema.update()
             logger.info("Epoch %d/%d - Average Loss: %.4f", epoch + 1, num_epochs, avg_loss)
 
             if avg_loss < best_loss:

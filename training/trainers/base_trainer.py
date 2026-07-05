@@ -37,6 +37,7 @@ class BaseFlowTrainer:
         profiler_cfg: dict | None = None,
         total_steps: int | None = None,
         tensorboard_dir: str | None = None,
+        ema: Any | None = None,
     ) -> None:
         """Initializes the BaseFlowTrainer.
 
@@ -54,6 +55,7 @@ class BaseFlowTrainer:
             profiler_cfg: Configuration dictionary for torch.profiler.
             total_steps: Total number of training steps for ETA calculation.
             tensorboard_dir: Directory to save TensorBoard logs.
+            ema: EMAModel instance for exponential moving average updates.
         """
         self.pipeline = pipeline
         self.grad_clip = grad_clip
@@ -70,6 +72,7 @@ class BaseFlowTrainer:
         self.profiler_cfg = profiler_cfg or {}
         self.profiler = None
         self.writer = None
+        self.ema = ema
         self.log_every_n_seconds = 2.0
         import time
 
@@ -263,6 +266,9 @@ class BaseFlowTrainer:
                 self.optimizer.step()
                 self.optimizer.zero_grad(set_to_none=True)
 
+                if self.ema is not None:
+                    self.ema.update()
+
                 if self.lr_scheduler is not None:
                     self.lr_scheduler.step()
 
@@ -389,6 +395,10 @@ class BaseFlowTrainer:
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
             self.optimizer.step()
             self.optimizer.zero_grad(set_to_none=True)
+
+            if self.ema is not None:
+                self.ema.update()
+
             if self.lr_scheduler is not None:
                 self.lr_scheduler.step()
 
