@@ -138,9 +138,9 @@ class AdaLNZero(nn.Module):
                 dtype=self.cond_proj[-1].weight.dtype,  # type: ignore
             )
 
-        scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = params.chunk(
-            9, dim=-1
-        )
+        scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s = [
+            p.contiguous() for p in params.chunk(9, dim=-1)
+        ]
 
         return scale_a, shift_a, gate_a, scale_c, shift_c, gate_c, scale_s, shift_s, gate_s
 
@@ -500,7 +500,7 @@ class Jamba2DBlock(nn.Module):
                 from kernels.fused_adaln import fused_adaln
 
                 if x_in.is_cuda:
-                    x_cross_mod = fused_adaln(x_in, scale_c_in, shift_c_in)
+                    x_cross_mod = fused_adaln(x_in, scale_c_in, shift_c_in)  # pyright: ignore[reportCallIssue]
                 else:
                     x_norm = torch.nn.functional.layer_norm(x_in, (x_in.shape[-1],))
                     x_cross_mod = x_norm * (1 + scale_c_in) + shift_c_in

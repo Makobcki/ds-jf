@@ -824,7 +824,7 @@ def fused_adaln_zero_op(
     from kernels.fused_adaln import fused_adaln
 
     if x.is_cuda and scale.is_cuda and shift.is_cuda and not torch.compiler.is_compiling():
-        modulated = fused_adaln(x, scale, shift)
+        modulated = fused_adaln(x, scale, shift)  # pyright: ignore[reportCallIssue]
     else:
         normalized = F.layer_norm(x, (x.shape[-1],), eps=1e-5)
         modulated = normalized * (1 + scale) + shift
