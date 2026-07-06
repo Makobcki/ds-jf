@@ -15,14 +15,21 @@ logger = logging.getLogger(__name__)
 class ContinuousFlowMatching(nn.Module):
     """Continuous Flow Matching module for training and sampling vector fields."""
 
-    def __init__(self, time_sampling: str = "logit-normal") -> None:
+    def __init__(
+        self, time_sampling: str = "logit-normal", sigma_min: float = 0.0
+    ) -> None:
         """Initializes the CFM module.
 
         Args:
             time_sampling: 'uniform' or 'logit-normal'.
+            sigma_min: Noise floor for the interpolation path. When 0, the path is
+                purely linear (x_t = t*x1 + (1-t)*x0). When > 0, a small residual
+                noise is kept at t=1: x_t = t*x1 + (1-(1-sigma_min)*t)*x0.
+                The target velocity becomes u_t = x1 - (1-sigma_min)*x0.
         """
         super().__init__()
         self.time_sampling = time_sampling
+        self.sigma_min = float(sigma_min)
 
     def compute_loss(
         self,
@@ -40,7 +47,9 @@ class ContinuousFlowMatching(nn.Module):
             x1: Target data tensor (real image latents) of shape (B, C, H, W).
             x0: Noise tensor of shape (B, C, H, W). Sampled internally if None.
             cond: Conditioning tensor of shape (B, ...).
-            seed: Seed for deterministic sampling in overfit tests.
+            seed: Seed for deterministic sampling in overfit tests. If provided,
+                t is discretely sampled into 16 bins to prevent catastrophic
+                oscillatory overfitting on single trajectories.
             kwargs: Additional arguments passed to the model.
 
         Returns:
@@ -113,11 +122,14 @@ class ContinuousFlowMatching(nn.Module):
         t_broadcast = t.view(batch_size, *([1] * (x1.ndim - 1)))
 
         # Compute straight-line interpolation path xt (Rectified Flow)
-        # mathematically aligned with target velocity u_t = x1 - x0
-        xt = t_broadcast * x1 + (1 - t_broadcast) * x0
+        # With noise floor sigma_min: x_t = t*x1 + (1-(1-sigma_min)*t)*x0
+        # When sigma_min=0 this reduces to the standard: x_t = t*x1 + (1-t)*x0
+        one_minus_sigma = 1.0 - self.sigma_min
+        xt = t_broadcast * x1 + (1.0 - one_minus_sigma * t_broadcast) * x0
 
-        # Ground truth target velocity: u_t(x1, x0) = x1 - x0
-        ut = x1 - x0
+        # Ground truth target velocity: u_t(x1, x0) = x1 - (1-sigma_min)*x0
+        # When sigma_min=0 this reduces to the standard: u_t = x1 - x0
+        ut = x1 - one_minus_sigma * x0
 
         # Predict velocity fields vt
         model_out = model(xt, t, cond, **kwargs)

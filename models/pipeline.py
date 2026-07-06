@@ -242,12 +242,10 @@ class DSJFPipeline(nn.Module):
                 train_cfg = yaml.safe_load(f)
 
         if train_cfg is not None:
-            time_sampling = (
-                train_cfg.get("training", {})
-                .get("flow_matching", {})
-                .get("time_sampling", "logit-normal")
-            )
-            cfm = ContinuousFlowMatching(time_sampling=time_sampling)
+            fm_cfg = train_cfg.get("training", {}).get("flow_matching", {})
+            time_sampling = fm_cfg.get("time_sampling", "logit-normal")
+            sigma_min = float(fm_cfg.get("sigma_min", 0.0))
+            cfm = ContinuousFlowMatching(time_sampling=time_sampling, sigma_min=sigma_min)
 
         latent_size = model_cfg.get("encoder", {}).get("latent_size", 64)
 
