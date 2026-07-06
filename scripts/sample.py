@@ -200,10 +200,9 @@ def main() -> None:
             out.max().item(),
         )
 
-        # Stretch contrast to [0, 1] range to make the pattern visible
-        out_min = out.min()
-        out_max = out.max()
-        out = (out - out_min) / (out_max - out_min) if out_max > out_min else torch.zeros_like(out)
+        # Convert [-1, 1] range back to [0, 1] range
+        out = (out + 1.0) / 2.0
+        out = out.clamp(0.0, 1.0)
 
         # Convert to numpy / uint8
         out_np = out.squeeze(0).permute(1, 2, 0).cpu().float().numpy()
