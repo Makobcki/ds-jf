@@ -99,6 +99,8 @@ class DSJFPipeline(nn.Module):
         self.compile_backbone = compile_backbone
         self.kv_cache_precision = kv_cache_precision
         self.contrastive_loss_module = ContrastiveLoss(temperature=0.07)
+        # Default text_embed_dim to 1024 (CLIP ViT-H default)
+        self.sem_align_proj = nn.Linear(encoder.semantic_dim, 1024)
 
         if self.compile_backbone:
             # Enforce SRAM Residency via Operator Fusion
@@ -548,15 +550,15 @@ class DSJFPipeline(nn.Module):
         assert text_embeddings is not None
 
         if sem_feats is not None:
-            # Use proper projection instead of zero-pad hack if dimensions mismatch
-            if (
-                not hasattr(self, "sem_align_proj")
-                and sem_feats.shape[-1] != text_embeddings.shape[-1]
-            ):
-                # This is a temporary projection, ideally encoder semantic_dim should match text embed_dim
-                sem_feats = torch.nn.functional.pad(
-                    sem_feats, (0, text_embeddings.shape[-1] - sem_feats.shape[-1])
-                )
+            # Use learned projection if dimensions mismatch
+            if sem_feats.shape[-1] != text_embeddings.shape[-1]:
+                if hasattr(self, "sem_align_proj") and self.sem_align_proj.in_features == sem_feats.shape[-1] and self.sem_align_proj.out_features == text_embeddings.shape[-1]:
+                    sem_feats = self.sem_align_proj(sem_feats)
+                else:
+                    # Fallback dynamic padding if needed for safety
+                    sem_feats = torch.nn.functional.pad(
+                        sem_feats, (0, text_embeddings.shape[-1] - sem_feats.shape[-1])
+                    )
             contrastive_loss = self.contrastive_loss_module(sem_feats, text_embeddings)
         else:
             contrastive_loss = torch.zeros((), device=images.device, dtype=images.dtype)
