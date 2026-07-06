@@ -64,8 +64,9 @@ def main() -> None:
 
     # 4. Training loop
     optimizer = bnb.optim.AdamW8bit(model.parameters(), lr=1e-3, weight_decay=1e-4)  # type: ignore
-    mse_loss = nn.MSELoss()
-    sigma_min = 1e-4
+    from models.flow.flow_matching import ContinuousFlowMatching
+
+    cfm = ContinuousFlowMatching(sigma_min=1e-4, time_sampling="uniform")
 
     model.train()
     num_samples = latents.shape[0]
@@ -85,20 +86,7 @@ def main() -> None:
             x1 = latents[batch_idx]
             cond = text_embs[batch_idx]
 
-            # Sample random times t in [0, 1] for batch
-            t = torch.rand(x1.shape[0], device=device)
-            t_broadcast = t.view(-1, 1, 1, 1)
-            x0 = torch.randn_like(x1)
-
-            xt = t_broadcast * x1 + (1 - (1 - sigma_min) * t_broadcast) * x0
-            ut = x1 - (1 - sigma_min) * x0
-
-            # Router loss is now collected in pipeline.compute_loss or we pass it
-            router_losses = []
-
-            vt = model(xt, t, cond, router_losses=router_losses)
-
-            loss = mse_loss(vt, ut)
+            loss, router_losses = cfm.compute_loss(model, x1, cond=cond)
 
             router_loss = sum(router_losses) if router_losses else 0.0
             total_loss = loss + 0.01 * router_loss

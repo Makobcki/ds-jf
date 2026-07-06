@@ -30,6 +30,131 @@ def test_flow_matching_loss() -> None:
     assert not torch.isnan(loss), "Flow matching loss is NaN"
 
 
+class ExactVelocityModel(nn.Module):
+    """Mock model that returns the exact target velocity for a given sigma_min.
+
+    For Rectified Flow with noise floor sigma_min:
+        u_t = x1 - (1 - sigma_min) * x0
+    """
+
+    def __init__(self, x1: torch.Tensor, x0: torch.Tensor, sigma_min: float = 0.0) -> None:
+        super().__init__()
+        self.x1 = x1
+        self.x0 = x0
+        self.sigma_min = sigma_min
+        self.captured_xt: list[torch.Tensor] = []
+
+    def forward(self, xt: torch.Tensor, t: torch.Tensor, cond: torch.Tensor = None) -> torch.Tensor:
+        self.captured_xt.append(xt.detach().clone())
+        return self.x1 - (1.0 - self.sigma_min) * self.x0
+
+
+def test_cfm_sigma_min_target_velocity() -> None:
+    """Verifies that sigma_min changes the target velocity u_t.
+
+    With sigma_min > 0, the Rectified Flow target velocity becomes:
+        u_t = x1 - (1 - sigma_min) * x0
+    instead of:
+        u_t = x1 - x0
+
+    A model returning the sigma_min-adjusted velocity should yield ~zero loss,
+    while a model returning the old (sigma_min=0) velocity should yield non-zero loss.
+    """
+    batch_size = 1  # batch_size=1 skips OT alignment so we can predict exact velocity
+    c, h, w = 4, 8, 8
+    x1 = torch.randn(batch_size, c, h, w)
+    x0 = torch.randn(batch_size, c, h, w)
+    sigma_min = 0.1
+
+    # Model that returns the CORRECT velocity for sigma_min=0.1
+    model_correct = ExactVelocityModel(x1, x0, sigma_min=sigma_min)
+    cfm = ContinuousFlowMatching(sigma_min=sigma_min)
+    loss_correct, _ = cfm.compute_loss(model_correct, x1, x0)
+    assert loss_correct.item() < 1e-5, (
+        f"Loss should be ~0 with correct sigma_min velocity, got {loss_correct.item()}"
+    )
+
+    # Model that returns the OLD velocity (sigma_min=0) — should be non-zero
+    model_old = ExactVelocityModel(x1, x0, sigma_min=0.0)
+    loss_old, _ = cfm.compute_loss(model_old, x1, x0)
+    expected_diff = ((1 - sigma_min) - 1.0) * x0  # = -sigma_min * x0
+    expected_loss = torch.mean(expected_diff**2).item()
+    assert abs(loss_old.item() - expected_loss) < 1e-5, (
+        f"Loss with old velocity should match sigma_min*x0 squared, "
+        f"got {loss_old.item()} vs expected {expected_loss}"
+    )
+
+
+def test_cfm_sigma_min_interpolation_path() -> None:
+    """Verifies that sigma_min changes the interpolation path x_t.
+
+    With sigma_min > 0, the path becomes:
+        x_t = t * x1 + (1 - (1 - sigma_min) * t) * x0
+    instead of:
+        x_t = t * x1 + (1 - t) * x0
+    """
+    batch_size = 1
+    c, h, w = 4, 8, 8
+    x1 = torch.randn(batch_size, c, h, w)
+    x0 = torch.randn(batch_size, c, h, w)
+    sigma_min = 0.1
+
+    model = ExactVelocityModel(x1, x0, sigma_min=sigma_min)
+    cfm = ContinuousFlowMatching(sigma_min=sigma_min)
+    _ = cfm.compute_loss(model, x1, x0)
+
+    # The model captured xt — verify it matches the sigma_min-adjusted path
+    captured_xt = model.captured_xt[0]
+    # We don't know the exact t (randomly sampled), but we can solve for it:
+    # xt = t*x1 + (1 - (1-sigma_min)*t)*x0
+    # xt - x0 = t*x1 + (1-(1-sigma_min)*t)*x0 - x0
+    # xt - x0 = t*x1 - (1-sigma_min)*t*x0
+    # xt - x0 = t * (x1 - (1-sigma_min)*x0)
+    # t = (xt - x0) / (x1 - (1-sigma_min)*x0)
+    denom = x1 - (1 - sigma_min) * x0
+    # Pick a non-zero element to solve for t
+    nonzero_idx = (denom.abs() > 1e-6).nonzero()[0]
+    t_inferred = (
+        captured_xt[nonzero_idx[0], nonzero_idx[1], nonzero_idx[2], nonzero_idx[3]]
+        - x0[nonzero_idx[0], nonzero_idx[1], nonzero_idx[2], nonzero_idx[3]]
+    ) / denom[nonzero_idx[0], nonzero_idx[1], nonzero_idx[2], nonzero_idx[3]]
+
+    # Verify the inferred t is consistent across all elements
+    expected_xt = t_inferred * x1 + (1 - (1 - sigma_min) * t_inferred) * x0
+    assert torch.allclose(captured_xt, expected_xt, atol=1e-5), (
+        "Interpolated xt does not match sigma_min-adjusted path formula"
+    )
+
+    # Also verify it does NOT match the old path (sigma_min=0)
+    old_expected_xt = t_inferred * x1 + (1 - t_inferred) * x0
+    assert not torch.allclose(captured_xt, old_expected_xt, atol=1e-5), (
+        "Interpolated xt should NOT match old path (sigma_min=0) when sigma_min > 0"
+    )
+
+
+def test_cfm_sigma_min_zero_backward_compatible() -> None:
+    """Verifies that sigma_min=0 produces identical results to the old behavior."""
+    batch_size = 1
+    c, h, w = 4, 8, 8
+    x1 = torch.randn(batch_size, c, h, w)
+    x0 = torch.randn(batch_size, c, h, w)
+
+    # Default CFM (no sigma_min parameter — old behavior)
+    cfm_old = ContinuousFlowMatching()
+    # CFM with explicit sigma_min=0
+    cfm_zero = ContinuousFlowMatching(sigma_min=0.0)
+
+    model = MockVelocityModel()
+    torch.manual_seed(42)
+    loss_old, _ = cfm_old.compute_loss(model, x1, x0)
+    torch.manual_seed(42)
+    loss_zero, _ = cfm_zero.compute_loss(model, x1, x0)
+
+    assert torch.allclose(loss_old, loss_zero, atol=1e-6), (
+        f"sigma_min=0 should be backward compatible: {loss_old.item()} vs {loss_zero.item()}"
+    )
+
+
 def test_ode_solvers() -> None:
     """Tests Euler and Heun ODE solvers for few-step samplers."""
     batch_size = 2

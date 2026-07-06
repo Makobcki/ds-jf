@@ -211,7 +211,12 @@ def main() -> None:
         # EMA
         from training.ema import EMAModel
 
-        ema = EMAModel(pipeline, decay=0.9999)
+        ema_cfg = train_cfg["training"].get("ema", {})
+        ema_decay = float(ema_cfg.get("decay", 0.9999))
+        ema_warmup = int(ema_cfg.get("warmup_steps", 0))
+        ema_freq = int(ema_cfg.get("ema_update_every", 0))
+
+        ema = EMAModel(pipeline, decay=ema_decay, warmup_steps=ema_warmup)
 
         # Resume
         start_epoch = 0
@@ -230,7 +235,7 @@ def main() -> None:
                 "Resumed at epoch %d, global_step %d", start_epoch, ckpt_info["global_step"]
             )
 
-        ema_freq = train_cfg["training"].get("ema_update_every", 0)
+        # ema_freq already extracted above
 
         trainer = BaseFlowTrainer(
             pipeline=pipeline,

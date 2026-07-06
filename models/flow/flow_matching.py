@@ -15,9 +15,7 @@ logger = logging.getLogger(__name__)
 class ContinuousFlowMatching(nn.Module):
     """Continuous Flow Matching module for training and sampling vector fields."""
 
-    def __init__(
-        self, time_sampling: str = "logit-normal", sigma_min: float = 0.0
-    ) -> None:
+    def __init__(self, time_sampling: str = "logit-normal", sigma_min: float = 0.0) -> None:
         """Initializes the CFM module.
 
         Args:

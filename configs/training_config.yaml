@@ -23,7 +23,6 @@ training:
 
   flow_matching:
     sigma_min: 1.0e-4
-    path_type: "linear"  # Straight-line ODE trajectory
     time_sampling: "logit-normal"
 
   overfitting:
@@ -33,6 +32,7 @@ training:
   ema:
     decay: 0.9999
     warmup_steps: 100
+    ema_update_every: 0
 
   distillation:
     teacher_model_path: "checkpoints/teacher_flow_matching"

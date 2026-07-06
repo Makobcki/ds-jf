@@ -202,20 +202,34 @@ def validate_training_config(cfg: dict[str, Any]) -> None:
     if not isinstance(fm, dict):
         raise ValidationError("'training.flow_matching' must be a dictionary.")
 
-    for field in ["sigma_min", "path_type"]:
+    for field in ["sigma_min", "time_sampling"]:
         if field not in fm:
             raise ValidationError(
                 f"Flow matching config missing field: 'training.flow_matching.{field}'"
             )
 
-    if not isinstance(fm["sigma_min"], (int, float)) or not (0 < fm["sigma_min"] < 1):
+    if not isinstance(fm["sigma_min"], (int, float)) or not (0 <= fm["sigma_min"] < 1):
         raise ValidationError(
             "'training.flow_matching.sigma_min' must be a number between 0 and 1."
         )
 
-    valid_paths = {"linear", "optimal_transport"}
-    if fm["path_type"] not in valid_paths:
-        raise ValidationError(f"'training.flow_matching.path_type' must be one of {valid_paths}.")
+    # EMA
+    if "ema" not in training:
+        raise ValidationError("Training config missing 'training.ema' section.")
+    ema = training["ema"]
+    if not isinstance(ema, dict):
+        raise ValidationError("'training.ema' must be a dictionary.")
+
+    for field in ["decay", "warmup_steps", "ema_update_every"]:
+        if field not in ema:
+            raise ValidationError(f"EMA config missing field: 'training.ema.{field}'")
+
+    if not isinstance(ema["decay"], (int, float)) or not (0 <= ema["decay"] <= 1):
+        raise ValidationError("'training.ema.decay' must be a number between 0 and 1.")
+
+    for field in ["warmup_steps", "ema_update_every"]:
+        if not isinstance(ema[field], int) or ema[field] < 0:
+            raise ValidationError(f"'training.ema.{field}' must be a non-negative integer.")
 
     # Distillation
     if "distillation" not in training:

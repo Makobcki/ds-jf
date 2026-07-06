@@ -4,7 +4,7 @@ from models.flow.flow_matching import ContinuousFlowMatching
 
 
 def test_cfm_no_sigma_min(monkeypatch):
-    cfm = ContinuousFlowMatching()
+    cfm = ContinuousFlowMatching(time_sampling="uniform")
 
     intercepted_xt = []
 

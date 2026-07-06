@@ -154,7 +154,9 @@ def main() -> None:
 
     model = DualSpaceJambaFlow(backbone=backbone, latent_channels=16).to(device)
     optimizer = bnb.optim.AdamW8bit(model.parameters(), lr=5e-4)  # type: ignore  # pyright: ignore
-    sigma_min = 1e-4
+    from models.flow.flow_matching import ContinuousFlowMatching
+
+    cfm = ContinuousFlowMatching(sigma_min=1e-4, time_sampling="uniform")
 
     # We overfit on the first image (index 0)
     target_latent = x1[0:1]  # [1, 16, 64, 64]
@@ -165,15 +167,7 @@ def main() -> None:
     for epoch in range(3200):
         optimizer.zero_grad()
 
-        t = torch.rand(1, device=device)
-        t_broadcast = t.view(1, 1, 1, 1)
-        x0 = torch.randn_like(target_latent)
-
-        xt = t_broadcast * target_latent + (1 - (1 - sigma_min) * t_broadcast) * x0
-        ut = target_latent - (1 - sigma_min) * x0
-
-        vt = model(xt, t, target_text)
-        loss = mse_loss(vt, ut)
+        loss, _ = cfm.compute_loss(model, target_latent, cond=target_text)
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
         optimizer.step()
