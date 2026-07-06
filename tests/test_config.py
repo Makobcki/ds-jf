@@ -57,7 +57,12 @@ def valid_training_cfg() -> dict:
             "grad_clip": 1.0,
             "flow_matching": {
                 "sigma_min": 1.0e-4,
-                "path_type": "linear",
+                "time_sampling": "logit-normal",
+            },
+            "ema": {
+                "decay": 0.9999,
+                "warmup_steps": 100,
+                "ema_update_every": 0,
             },
             "distillation": {
                 "teacher_model_path": "checkpoints/teacher",
