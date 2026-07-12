@@ -846,8 +846,10 @@ class DualSpaceJambaFlow(nn.Module):
         )
 
         # Zero-initialize the final output layer for Continuous Flow Matching
-        nn.init.zeros_(self.output_proj[-1].weight)
-        nn.init.zeros_(self.output_proj[-1].bias)
+        final_layer = typing.cast(nn.Conv2d, self.output_proj[-1])
+        nn.init.zeros_(final_layer.weight)
+        if final_layer.bias is not None:
+            nn.init.zeros_(final_layer.bias)
 
     def forward(
         self,

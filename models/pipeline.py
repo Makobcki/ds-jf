@@ -104,8 +104,8 @@ class DSJFPipeline(nn.Module):
 
         if self.compile_backbone:
             # Enforce SRAM Residency via Operator Fusion for the whole backbone
-            self.backbone.backbone = typing.cast(
-                nn.Module,
+            self.backbone.backbone = typing.cast(  # pyright: ignore[reportAttributeAccessIssue]
+                typing.Any,
                 torch.compile(self.backbone.backbone, mode=compile_mode, dynamic=compile_dynamic),
             )
 
