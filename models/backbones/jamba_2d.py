@@ -837,9 +837,6 @@ class DualSpaceJambaFlow(nn.Module):
         # Time embedding
         self.time_embed = TimeStepEmbedding(self.dim)
 
-        # Text conditioning embedding projection
-        self.text_proj = nn.Linear(1024, self.dim)
-
         # Output projection: projects dim back to patches
         self.output_proj = nn.Sequential(
             nn.ConvTranspose2d(
@@ -847,6 +844,10 @@ class DualSpaceJambaFlow(nn.Module):
             ),
             nn.Conv2d(latent_channels, latent_channels, kernel_size=3, padding=1),
         )
+        
+        # Zero-initialize the final output layer for Continuous Flow Matching
+        nn.init.zeros_(self.output_proj[-1].weight)
+        nn.init.zeros_(self.output_proj[-1].bias)
 
     def forward(
         self,
@@ -887,12 +888,8 @@ class DualSpaceJambaFlow(nn.Module):
         # Time step embedding
         time_emb = self.time_embed(t)  # (B, dim)
 
-        # Text embedding average pool and projection
-        # We compute pool before padding the seq_len to preserve exact means
-        text_pooled = cond.mean(dim=1)  # (B, D_cond)
-        text_emb = self.text_proj(text_pooled)  # (B, dim)
-        # Joint conditioning embedding
-        cond_emb = time_emb + text_emb  # (B, dim)
+        # Joint conditioning embedding for AdaLNZero
+        cond_emb = time_emb  # (B, dim)
 
         # 4. Pass through backbone
         # 6. Run backbone
