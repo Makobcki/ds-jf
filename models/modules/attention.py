@@ -355,7 +355,12 @@ class SparseGlobalAttention(nn.Module):
 
         # Zero-initialize the output projection for smooth integration
 
-    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None, grid_dim: tuple[int, int] | None = None) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        mask: torch.Tensor | None = None,
+        grid_dim: tuple[int, int] | None = None,
+    ) -> torch.Tensor:
         """Forward pass of the SparseGlobalAttention.
 
         Args:
@@ -380,14 +385,18 @@ class SparseGlobalAttention(nn.Module):
 
         if seq_len > self.proj_seq_len:
             if grid_dim is None:
-                spatial_h = spatial_w = int(seq_len ** 0.5)
+                spatial_h = spatial_w = int(seq_len**0.5)
             else:
                 spatial_h, spatial_w = grid_dim
 
-            target_h = target_w = int(self.proj_seq_len ** 0.5)
+            target_h = target_w = int(self.proj_seq_len**0.5)
 
-            k_spatial = k.view(batch_size, h, spatial_h, spatial_w, self.head_dim).permute(0, 1, 4, 2, 3)
-            v_spatial = v.view(batch_size, h, spatial_h, spatial_w, self.head_dim).permute(0, 1, 4, 2, 3)
+            k_spatial = k.view(batch_size, h, spatial_h, spatial_w, self.head_dim).permute(
+                0, 1, 4, 2, 3
+            )
+            v_spatial = v.view(batch_size, h, spatial_h, spatial_w, self.head_dim).permute(
+                0, 1, 4, 2, 3
+            )
 
             k_spatial = k_spatial.reshape(batch_size * h, self.head_dim, spatial_h, spatial_w)
             v_spatial = v_spatial.reshape(batch_size * h, self.head_dim, spatial_h, spatial_w)
@@ -395,8 +404,16 @@ class SparseGlobalAttention(nn.Module):
             k_pool = torch.nn.functional.adaptive_avg_pool2d(k_spatial, (target_h, target_w))
             v_pool = torch.nn.functional.adaptive_avg_pool2d(v_spatial, (target_h, target_w))
 
-            k_proj = k_pool.view(batch_size, h, self.head_dim, self.proj_seq_len).transpose(2, 3).contiguous()
-            v_proj = v_pool.view(batch_size, h, self.head_dim, self.proj_seq_len).transpose(2, 3).contiguous()
+            k_proj = (
+                k_pool.view(batch_size, h, self.head_dim, self.proj_seq_len)
+                .transpose(2, 3)
+                .contiguous()
+            )
+            v_proj = (
+                v_pool.view(batch_size, h, self.head_dim, self.proj_seq_len)
+                .transpose(2, 3)
+                .contiguous()
+            )
         else:
             k_proj = k.contiguous()
             v_proj = v.contiguous()

@@ -33,11 +33,11 @@ class LatentDecoder(nn.Module):
             nn.Conv2d(spatial_dim, base_dim * 4, kernel_size=3, padding=1),
             nn.SiLU(),
             # Upsample 2x
-            nn.Upsample(scale_factor=2.0, mode='bilinear', align_corners=False),
+            nn.Upsample(scale_factor=2.0, mode="bilinear", align_corners=False),
             nn.Conv2d(base_dim * 4, base_dim * 2, kernel_size=3, padding=1),
             nn.SiLU(),
             # Upsample 4x
-            nn.Upsample(scale_factor=2.0, mode='bilinear', align_corners=False),
+            nn.Upsample(scale_factor=2.0, mode="bilinear", align_corners=False),
             nn.Conv2d(base_dim * 2, base_dim, kernel_size=3, padding=1),
             nn.SiLU(),
             nn.Conv2d(base_dim, out_channels, kernel_size=3, padding=1),

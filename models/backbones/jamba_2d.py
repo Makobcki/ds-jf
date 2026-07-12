@@ -844,7 +844,7 @@ class DualSpaceJambaFlow(nn.Module):
             ),
             nn.Conv2d(latent_channels, latent_channels, kernel_size=3, padding=1),
         )
-        
+
         # Zero-initialize the final output layer for Continuous Flow Matching
         nn.init.zeros_(self.output_proj[-1].weight)
         nn.init.zeros_(self.output_proj[-1].bias)
