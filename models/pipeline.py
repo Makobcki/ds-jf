@@ -219,7 +219,15 @@ class DSJFPipeline(nn.Module):
         if os.path.exists("checkpoints/decoder.pt"):
             logger.info("Loading pretrained decoder weights from checkpoints/decoder.pt")
             try:
-                decoder.load_state_dict(torch.load("checkpoints/decoder.pt", map_location="cpu"))
+                state_dict = torch.load("checkpoints/decoder.pt", map_location="cpu")
+                # Filter out shape mismatches (e.g. from architectural changes like ConvTranspose2d -> Upsample+Conv2d)
+                model_state = decoder.state_dict()
+                filtered_dict = {
+                    k: v
+                    for k, v in state_dict.items()
+                    if k in model_state and v.shape == model_state[k].shape
+                }
+                decoder.load_state_dict(filtered_dict, strict=False)
             except Exception as e:
                 logger.warning(f"Failed to load decoder: {e}")
 
