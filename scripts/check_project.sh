@@ -23,7 +23,11 @@ echo '--- Pyright Type Checking ---'
 $RUN_CMD pyright
 
 echo '--- Pytest ---'
-$RUN_CMD pytest -q tests/
+if [ "$RUN_CMD" = "uv run" ]; then
+    $RUN_CMD --with pytest pytest -q tests/
+else
+    $RUN_CMD pytest -q tests/
+fi
 
 echo '--- Dry-Run Smoke Test ---'
 # If ds-train is registered as an entry point, run it. Otherwise skip.
