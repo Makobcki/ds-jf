@@ -70,3 +70,4 @@ scratch_*.py
 pytest_out*.txt
 pipeline_err.txt
 *_vram_temp.yaml
+.worktrees/
