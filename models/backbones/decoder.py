@@ -33,10 +33,12 @@ class LatentDecoder(nn.Module):
             nn.Conv2d(spatial_dim, base_dim * 4, kernel_size=3, padding=1),
             nn.SiLU(),
             # Upsample 2x
-            nn.ConvTranspose2d(base_dim * 4, base_dim * 2, kernel_size=4, stride=2, padding=1),
+            nn.Upsample(scale_factor=2.0, mode='bilinear', align_corners=False),
+            nn.Conv2d(base_dim * 4, base_dim * 2, kernel_size=3, padding=1),
             nn.SiLU(),
             # Upsample 4x
-            nn.ConvTranspose2d(base_dim * 2, base_dim, kernel_size=4, stride=2, padding=1),
+            nn.Upsample(scale_factor=2.0, mode='bilinear', align_corners=False),
+            nn.Conv2d(base_dim * 2, base_dim, kernel_size=3, padding=1),
             nn.SiLU(),
             nn.Conv2d(base_dim, out_channels, kernel_size=3, padding=1),
             nn.Tanh(),  # Project to [-1, 1] range
@@ -52,19 +54,4 @@ class LatentDecoder(nn.Module):
             Reconstructed images of shape (B, 3, H, W).
         """
         out = self.decoder(spatial_latents)
-
-        # Apply parameter-free mild anti-checkerboard filter to the final RGB output
-        # to remove high-frequency grid artifacts without excessive blurring.
-        # Kernel [1, 2, 1] / 4 perfectly zeroes out the Nyquist frequency.
-        if out.shape[-1] > 4:
-            kernel_1d = torch.tensor([1.0, 2.0, 1.0], dtype=out.dtype, device=out.device) / 4.0
-            kernel_2d = (kernel_1d.unsqueeze(1) @ kernel_1d.unsqueeze(0)).view(1, 1, 3, 3)
-            kernel_2d = kernel_2d.repeat(self.out_channels, 1, 1, 1)
-            # Use groups=out_channels for per-channel filtering
-            out_filtered = torch.nn.functional.conv2d(
-                out, kernel_2d, padding=1, groups=self.out_channels
-            )
-            # Tanh clipping preservation
-            out = out_filtered.clamp(-1.0, 1.0)
-
         return out
