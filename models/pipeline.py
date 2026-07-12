@@ -103,23 +103,14 @@ class DSJFPipeline(nn.Module):
         self.sem_align_proj = nn.Linear(encoder.semantic_dim, 1024)
 
         if self.compile_backbone:
-            # Enforce SRAM Residency via Operator Fusion
-            for i in range(len(self.backbone.backbone.blocks)):
-                self.backbone.backbone.blocks[i] = typing.cast(
-                    nn.Module,
-                    torch.compile(
-                        self.backbone.backbone.blocks[i], mode=compile_mode, dynamic=compile_dynamic
-                    ),
-                )
-            if hasattr(self.backbone.backbone, "global_attn"):
-                self.backbone.backbone.global_attn = typing.cast(
-                    typing.Any,
-                    torch.compile(
-                        self.backbone.backbone.global_attn,
-                        mode=compile_mode,
-                        dynamic=compile_dynamic,
-                    ),
-                )
+            # Compile the entire Jamba2DBackbone (which contains blocks, global_attn, and normalizations) 
+            # to maximize cross-layer operator fusion and minimize CUDA graphs overhead.
+            self.backbone.backbone = typing.cast(
+                typing.Any,
+                torch.compile(
+                    self.backbone.backbone, mode=compile_mode, dynamic=compile_dynamic
+                ),
+            )
 
     @classmethod
     def from_config(
