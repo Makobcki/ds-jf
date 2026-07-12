@@ -763,7 +763,7 @@ class Jamba2DBackbone(nn.Module):
             # All-gather the results back to the full sequence (differentiable)
             global_context = CPAllGather.apply(local_context, cp_group)
         else:
-            global_context = self.global_attn(x_norm)
+            global_context = self.global_attn(x_norm, grid_dim=(h, w))
 
         x = x + global_context
 

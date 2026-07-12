@@ -355,12 +355,13 @@ class SparseGlobalAttention(nn.Module):
 
         # Zero-initialize the output projection for smooth integration
 
-    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None, grid_dim: tuple[int, int] | None = None) -> torch.Tensor:
         """Forward pass of the SparseGlobalAttention.
 
         Args:
             x: Input tensor of shape (B, N, C), where N is sequence length (H * W).
             mask: Optional attention mask.
+            grid_dim: Optional 2D grid dimensions (H, W).
 
         Returns:
             Output tensor of shape (B, N, C).
@@ -377,26 +378,28 @@ class SparseGlobalAttention(nn.Module):
         k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
         v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
 
-        # Tensor Core friendly strided pooling without memory copies or layout changes
-        # Instead of AdaptiveAvgPool1d on (B*h, d, N), we reshape N into (K, stride) and mean pool
-        if seq_len > self.proj_seq_len and seq_len % self.proj_seq_len == 0:
-            stride = seq_len // self.proj_seq_len
-            k_proj = k.view(batch_size, h, self.proj_seq_len, stride, self.head_dim).mean(dim=3)
-            v_proj = v.view(batch_size, h, self.proj_seq_len, stride, self.head_dim).mean(dim=3)
-        elif seq_len <= self.proj_seq_len:
-            k_proj = k
-            v_proj = v
-        else:
-            # Fallback for non-divisible sequences (rare for image patches)
-            k_trans = k.transpose(2, 3).reshape(batch_size * h, self.head_dim, seq_len)
-            v_trans = v.transpose(2, 3).reshape(batch_size * h, self.head_dim, seq_len)
-            k_proj = F.adaptive_avg_pool1d(k_trans, self.proj_seq_len)
-            v_proj = F.adaptive_avg_pool1d(v_trans, self.proj_seq_len)
-            k_proj = k_proj.view(batch_size, h, self.head_dim, self.proj_seq_len).transpose(2, 3)
-            v_proj = v_proj.view(batch_size, h, self.head_dim, self.proj_seq_len).transpose(2, 3)
+        if seq_len > self.proj_seq_len:
+            if grid_dim is None:
+                spatial_h = spatial_w = int(seq_len ** 0.5)
+            else:
+                spatial_h, spatial_w = grid_dim
 
-        k_proj = k_proj.contiguous()
-        v_proj = v_proj.contiguous()
+            target_h = target_w = int(self.proj_seq_len ** 0.5)
+
+            k_spatial = k.view(batch_size, h, spatial_h, spatial_w, self.head_dim).permute(0, 1, 4, 2, 3)
+            v_spatial = v.view(batch_size, h, spatial_h, spatial_w, self.head_dim).permute(0, 1, 4, 2, 3)
+
+            k_spatial = k_spatial.reshape(batch_size * h, self.head_dim, spatial_h, spatial_w)
+            v_spatial = v_spatial.reshape(batch_size * h, self.head_dim, spatial_h, spatial_w)
+
+            k_pool = torch.nn.functional.adaptive_avg_pool2d(k_spatial, (target_h, target_w))
+            v_pool = torch.nn.functional.adaptive_avg_pool2d(v_spatial, (target_h, target_w))
+
+            k_proj = k_pool.view(batch_size, h, self.head_dim, self.proj_seq_len).transpose(2, 3).contiguous()
+            v_proj = v_pool.view(batch_size, h, self.head_dim, self.proj_seq_len).transpose(2, 3).contiguous()
+        else:
+            k_proj = k.contiguous()
+            v_proj = v.contiguous()
 
         # We ignore the `mask` argument to ensure FlashAttention is selected unconditionally,
         # since padding masks are not critical for global context pooling here and break broadcasting.
