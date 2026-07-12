@@ -202,9 +202,9 @@ def test_img2img_different_prompts_different_output() -> None:
                 torch.nn.init.normal_(m.kv_proj.weight, std=0.01)
             if hasattr(m, "q_proj"):
                 torch.nn.init.normal_(m.q_proj.weight, std=0.01)
-        if m.__class__.__name__ == "AdaLNZero":
-            torch.nn.init.normal_(m.cond_proj[-1].weight, std=0.01)
-            torch.nn.init.normal_(m.cond_proj[-1].bias, std=0.01)
+        if m.__class__.__name__ == "AdaLNZero" and hasattr(m, "cond_lin"):
+            torch.nn.init.normal_(m.cond_lin.weight, std=0.01)
+            torch.nn.init.normal_(m.cond_lin.bias, std=0.01)
 
     source = torch.randn(1, 3, 32, 32)
 

@@ -384,40 +384,18 @@ class SparseGlobalAttention(nn.Module):
         v = v.reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
 
         if seq_len > self.proj_seq_len:
-            if grid_dim is None:
-                spatial_h = spatial_w = math.isqrt(seq_len)
-            else:
-                spatial_h, spatial_w = grid_dim
+            # Use adaptive_avg_pool1d to avoid SymPy shape bugs and handle arbitrary lengths
+            k_seq = k.transpose(2, 3).reshape(batch_size * h, self.head_dim, seq_len)
+            v_seq = v.transpose(2, 3).reshape(batch_size * h, self.head_dim, seq_len)
 
-            target_h = target_w = math.isqrt(self.proj_seq_len)
-
-            k_spatial = (
-                k.reshape(batch_size, h, spatial_h, spatial_w, self.head_dim)
-                .permute(0, 1, 4, 2, 3)
-                .contiguous()
-            )
-            v_spatial = (
-                v.reshape(batch_size, h, spatial_h, spatial_w, self.head_dim)
-                .permute(0, 1, 4, 2, 3)
-                .contiguous()
-            )
-
-            k_spatial = k_spatial.reshape(batch_size * h, self.head_dim, spatial_h, spatial_w)
-            v_spatial = v_spatial.reshape(batch_size * h, self.head_dim, spatial_h, spatial_w)
-
-            kernel_h = spatial_h // target_h
-            kernel_w = spatial_w // target_w
-
-            # Use avg_pool2d to avoid SymPy shape evaluation bugs with reshape+mean
             k_pool = (
-                torch.nn.functional.avg_pool2d(k_spatial.float(), kernel_size=(kernel_h, kernel_w))
-                .to(k_spatial.dtype)
+                torch.nn.functional.adaptive_avg_pool1d(k_seq.float(), self.proj_seq_len)
+                .to(k.dtype)
                 .contiguous()
             )
-
             v_pool = (
-                torch.nn.functional.avg_pool2d(v_spatial.float(), kernel_size=(kernel_h, kernel_w))
-                .to(v_spatial.dtype)
+                torch.nn.functional.adaptive_avg_pool1d(v_seq.float(), self.proj_seq_len)
+                .to(v.dtype)
                 .contiguous()
             )
 
