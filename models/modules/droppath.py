@@ -12,7 +12,7 @@ def apply_droppath(
     static_kwargs: dict[str, typing.Any],
 ) -> torch.Tensor:
     """Applies DropPath (Stochastic Depth) to a residual function: x + fn(x)."""
-    if drop_prob == 0.0 or not x.requires_grad or mode == "none":
+    if mode == "none" or not x.requires_grad or drop_prob == 0.0:
         return x + fn(x, **batch_kwargs, **static_kwargs)
 
     if mode == "layer":
