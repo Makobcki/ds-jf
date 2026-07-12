@@ -8,7 +8,7 @@ def test_sparse_attention_uses_pooling():
     dim = 64
     num_heads = 4
     head_dim = 16
-    proj_seq_len = 32
+    proj_seq_len = 64
 
     attn = SparseGlobalAttention(dim, num_heads, head_dim, proj_seq_len)
 
@@ -30,7 +30,7 @@ def test_sparse_attention_fused_qkv():
     dim = 64
     num_heads = 4
     head_dim = 16
-    proj_seq_len = 32
+    proj_seq_len = 64
 
     attn = SparseGlobalAttention(dim, num_heads, head_dim, proj_seq_len)
 
@@ -48,7 +48,7 @@ def test_sparse_attention_no_avg_pool():
     dim = 64
     num_heads = 4
     head_dim = 16
-    proj_seq_len = 32
+    proj_seq_len = 64
 
     attn = SparseGlobalAttention(dim, num_heads, head_dim, proj_seq_len)
 

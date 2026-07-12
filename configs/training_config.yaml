@@ -11,7 +11,7 @@ training:
   gradient_accumulation_steps: 256
   gradient_checkpointing: false
   compile_mode: "default" # default, reduce-overhead, max-autotune.
-  compile_dynamic: true
+  compile_dynamic: false
   logging:
     log_interval: 1
     profiler:

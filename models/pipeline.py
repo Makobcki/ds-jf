@@ -103,11 +103,23 @@ class DSJFPipeline(nn.Module):
         self.sem_align_proj = nn.Linear(encoder.semantic_dim, 1024)
 
         if self.compile_backbone:
-            # Enforce SRAM Residency via Operator Fusion for the whole backbone
-            self.backbone.backbone = typing.cast(  # pyright: ignore[reportAttributeAccessIssue]
-                typing.Any,
-                torch.compile(self.backbone.backbone, mode=compile_mode, dynamic=compile_dynamic),
-            )
+            # Enforce SRAM Residency via Operator Fusion
+            for i in range(len(self.backbone.backbone.blocks)):
+                self.backbone.backbone.blocks[i] = typing.cast(
+                    nn.Module,
+                    torch.compile(
+                        self.backbone.backbone.blocks[i], mode=compile_mode, dynamic=compile_dynamic
+                    ),
+                )
+            if hasattr(self.backbone.backbone, "global_attn"):
+                self.backbone.backbone.global_attn = typing.cast(
+                    typing.Any,
+                    torch.compile(
+                        self.backbone.backbone.global_attn,
+                        mode=compile_mode,
+                        dynamic=compile_dynamic,
+                    ),
+                )
 
     @classmethod
     def from_config(
@@ -219,15 +231,7 @@ class DSJFPipeline(nn.Module):
         if os.path.exists("checkpoints/decoder.pt"):
             logger.info("Loading pretrained decoder weights from checkpoints/decoder.pt")
             try:
-                state_dict = torch.load("checkpoints/decoder.pt", map_location="cpu")
-                # Filter out shape mismatches (e.g. from architectural changes like ConvTranspose2d -> Upsample+Conv2d)
-                model_state = decoder.state_dict()
-                filtered_dict = {
-                    k: v
-                    for k, v in state_dict.items()
-                    if k in model_state and v.shape == model_state[k].shape
-                }
-                decoder.load_state_dict(filtered_dict, strict=False)
+                decoder.load_state_dict(torch.load("checkpoints/decoder.pt", map_location="cpu"))
             except Exception as e:
                 logger.warning(f"Failed to load decoder: {e}")
 

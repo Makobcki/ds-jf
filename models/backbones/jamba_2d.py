@@ -264,8 +264,12 @@ class Jamba2DBlock(nn.Module):
         x_grid = x.view(batch_size, h, w, dim)
 
         # Pad if dimensions are not divisible by block_size
-        pad_h = (self.block_size - h % self.block_size) % self.block_size
-        pad_w = (self.block_size - w % self.block_size) % self.block_size
+        # Avoid modulo operator (%) on dynamic shapes (h, w) to prevent PyTorch Inductor
+        # SymPy bounds evaluation bugs involving negative exponents.
+        h_padded = ((h + self.block_size - 1) // self.block_size) * self.block_size
+        w_padded = ((w + self.block_size - 1) // self.block_size) * self.block_size
+        pad_h = h_padded - h
+        pad_w = w_padded - w
         if pad_h > 0 or pad_w > 0:
             x_grid = nn.functional.pad(x_grid, (0, 0, 0, pad_w, 0, pad_h))
 
@@ -382,8 +386,9 @@ class Jamba2DBlock(nn.Module):
         batch_size, seq_len, dim = x.shape
 
         if h is None or w is None:
-            grid_dim = int(seq_len**0.5)
-            h = w = grid_dim
+            import math
+
+            h = w = math.isqrt(seq_len)
 
         # Removed router loss reset to avoid side effects
 
@@ -540,7 +545,7 @@ class Jamba2DBlock(nn.Module):
             x_ssm_in = typing.cast(
                 typing.Callable[..., torch.Tensor], fused_adaln_zero_mamba_first_layer
             )(x_in, scale_s_exp, shift_s_exp, None)
-            x_ssm_grid = x_ssm_in.view(x_in.shape[0], h, w, dim).permute(0, 3, 1, 2)
+            x_ssm_grid = x_ssm_in.view(x_in.shape[0], h, w, dim).permute(0, 3, 1, 2).contiguous()
             # Learnable Content-dependent Scan Routing
             routing_weights = None
             if hasattr(self, "router"):
@@ -550,7 +555,9 @@ class Jamba2DBlock(nn.Module):
 
             # Mamba-2D Mixer
             ssm_out_grid = self.ssm_mixer(x_ssm_grid, routing_weights=routing_weights)
-            ssm_out = ssm_out_grid.permute(0, 2, 3, 1).reshape(x_in.shape[0], h * w, dim)
+            ssm_out = (
+                ssm_out_grid.permute(0, 2, 3, 1).contiguous().reshape(x_in.shape[0], h * w, dim)
+            )
             return gate_s_in * ssm_out
 
         x = apply_droppath(
@@ -662,7 +669,9 @@ class Jamba2DBackbone(nn.Module):
         batch_size, seq_len, dim = x.shape
 
         if h is None or w is None:
-            grid_dim = int(seq_len**0.5)
+            import math
+
+            grid_dim = math.isqrt(seq_len)
             h = w = grid_dim
 
         if coords is None:
@@ -837,6 +846,9 @@ class DualSpaceJambaFlow(nn.Module):
         # Time embedding
         self.time_embed = TimeStepEmbedding(self.dim)
 
+        # Text conditioning embedding projection
+        self.text_proj = nn.Linear(1024, self.dim)
+
         # Output projection: projects dim back to patches
         self.output_proj = nn.Sequential(
             nn.ConvTranspose2d(
@@ -884,14 +896,18 @@ class DualSpaceJambaFlow(nn.Module):
 
         # Patchify and project input to model dimension
         x_proj = self.input_proj(x)  # (B, dim, H/p, W/p)
-        x_proj = x_proj.flatten(2).transpose(1, 2)  # (B, H/p*W/p, dim)
+        x_proj = x_proj.flatten(2).transpose(1, 2).contiguous()  # (B, H/p*W/p, dim)
 
         # 3. Compute conditioning embedding
         # Time step embedding
         time_emb = self.time_embed(t)  # (B, dim)
 
-        # Joint conditioning embedding for AdaLNZero
-        cond_emb = time_emb  # (B, dim)
+        # Text embedding average pool and projection
+        # We compute pool before padding the seq_len to preserve exact means
+        text_pooled = cond.mean(dim=1)  # (B, D_cond)
+        text_emb = self.text_proj(text_pooled)  # (B, dim)
+        # Joint conditioning embedding
+        cond_emb = time_emb + text_emb  # (B, dim)
 
         # 4. Pass through backbone
         # 6. Run backbone
@@ -905,7 +921,7 @@ class DualSpaceJambaFlow(nn.Module):
         )
 
         # 7. Output projection: project back to patches
-        out = out.transpose(1, 2).view(b, self.dim, h_p, w_p)
+        out = out.transpose(1, 2).contiguous().view(b, self.dim, h_p, w_p)
         out = self.output_proj(out)  # (B, C, H, W)
 
         return out, r_losses

@@ -118,8 +118,8 @@ class CrossAttention(nn.Module):
         h = self.num_heads
 
         # Project Q from image, KV from text
-        q = self.q_proj(x).view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-        kv = self.kv_proj(context).view(batch_size, ctx_len, 2, h, self.head_dim)
+        q = self.q_proj(x).reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        kv = self.kv_proj(context).reshape(batch_size, ctx_len, 2, h, self.head_dim)
 
         k, v = kv.unbind(dim=2)
         k = k.transpose(1, 2)
@@ -230,9 +230,9 @@ class FlashDenseAttention(nn.Module):
         qkv = x if pre_projected else self.in_proj(x)
 
         q, k, v = qkv.chunk(3, dim=-1)
-        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        q = q.reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        k = k.reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        v = v.reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
 
         dropout_p = self.dropout if self.training else 0.0
 
@@ -379,38 +379,55 @@ class SparseGlobalAttention(nn.Module):
         q, k, v = qkv.chunk(3, dim=-1)
 
         # Reshape to (B, h, N, d)
-        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        q = q.reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+        k = k.reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
+        v = v.reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2).contiguous()
 
         if seq_len > self.proj_seq_len:
             if grid_dim is None:
-                spatial_h = spatial_w = int(seq_len**0.5)
+                spatial_h = spatial_w = math.isqrt(seq_len)
             else:
                 spatial_h, spatial_w = grid_dim
 
-            target_h = target_w = int(self.proj_seq_len**0.5)
+            target_h = target_w = math.isqrt(self.proj_seq_len)
 
-            k_spatial = k.view(batch_size, h, spatial_h, spatial_w, self.head_dim).permute(
-                0, 1, 4, 2, 3
+            k_spatial = (
+                k.reshape(batch_size, h, spatial_h, spatial_w, self.head_dim)
+                .permute(0, 1, 4, 2, 3)
+                .contiguous()
             )
-            v_spatial = v.view(batch_size, h, spatial_h, spatial_w, self.head_dim).permute(
-                0, 1, 4, 2, 3
+            v_spatial = (
+                v.reshape(batch_size, h, spatial_h, spatial_w, self.head_dim)
+                .permute(0, 1, 4, 2, 3)
+                .contiguous()
             )
 
             k_spatial = k_spatial.reshape(batch_size * h, self.head_dim, spatial_h, spatial_w)
             v_spatial = v_spatial.reshape(batch_size * h, self.head_dim, spatial_h, spatial_w)
 
-            k_pool = torch.nn.functional.adaptive_avg_pool2d(k_spatial, (target_h, target_w))
-            v_pool = torch.nn.functional.adaptive_avg_pool2d(v_spatial, (target_h, target_w))
+            kernel_h = spatial_h // target_h
+            kernel_w = spatial_w // target_w
+
+            # Use avg_pool2d to avoid SymPy shape evaluation bugs with reshape+mean
+            k_pool = (
+                torch.nn.functional.avg_pool2d(k_spatial.float(), kernel_size=(kernel_h, kernel_w))
+                .to(k_spatial.dtype)
+                .contiguous()
+            )
+
+            v_pool = (
+                torch.nn.functional.avg_pool2d(v_spatial.float(), kernel_size=(kernel_h, kernel_w))
+                .to(v_spatial.dtype)
+                .contiguous()
+            )
 
             k_proj = (
-                k_pool.view(batch_size, h, self.head_dim, self.proj_seq_len)
+                k_pool.reshape(batch_size, h, self.head_dim, self.proj_seq_len)
                 .transpose(2, 3)
                 .contiguous()
             )
             v_proj = (
-                v_pool.view(batch_size, h, self.head_dim, self.proj_seq_len)
+                v_pool.reshape(batch_size, h, self.head_dim, self.proj_seq_len)
                 .transpose(2, 3)
                 .contiguous()
             )
@@ -523,9 +540,9 @@ class RingAttention(nn.Module):
             h = self.num_heads
             qkv = self.in_proj(x)
             q, k, v = qkv.chunk(3, dim=-1)
-            q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-            k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-            v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+            q = q.reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+            k = k.reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+            v = v.reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
             from torch.nn.attention import SDPBackend, sdpa_kernel
 
             with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
@@ -552,9 +569,9 @@ class RingAttention(nn.Module):
         qkv = self.in_proj(x)
         q, k, v = qkv.chunk(3, dim=-1)
 
-        q = q.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-        k = k.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
-        v = v.view(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        q = q.reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        k = k.reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
+        v = v.reshape(batch_size, seq_len, h, self.head_dim).transpose(1, 2)
 
         local_max = torch.full(
             (batch_size, h, seq_len, 1), float("-inf"), device=x.device, dtype=q.dtype
