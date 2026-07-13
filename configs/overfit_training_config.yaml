@@ -23,6 +23,7 @@ training:
   ema:
     decay: 0.9999
     warmup_steps: 100
+    ema_update_every: 1
 
   distillation:
     teacher_model_path: "checkpoints/teacher_flow_matching"

@@ -24,7 +24,7 @@ if "PYTORCH_CUDA_ALLOC_CONF" not in os.environ:
 
     # Disable TorchDynamo LRU cache reordering to fix CheckpointError during recomputation
     try:
-        import torch._C._dynamo.eval_frame
+        import torch._C._dynamo.eval_frame  # type: ignore
 
         torch._C._dynamo.eval_frame._set_lru_cache(False)  # type: ignore
     except ImportError:
