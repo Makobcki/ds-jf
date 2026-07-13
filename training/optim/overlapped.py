@@ -56,23 +56,21 @@ class ThreadedOverlappedOptimizer(torch.optim.Optimizer):
                 p = self.q.get()
                 if p is None:
                     break
+
                 # Sync LR from the wrapper's param_group to the underlying optimizer
-                # We assume param belongs to the first group for simplicity,
-                # but we can find the exact group if needed.
+                for group in self.param_groups:
+                    if any(p is param for param in group["params"]):
+                        for k, v in group.items():
+                            if k != "params":
+                                self.param_opts[p].param_groups[0][k] = v
+                        break
+
                 self.param_opts[p].step()
                 self.param_opts[p].zero_grad(set_to_none=True)
                 self.q.task_done()
 
     def step(self, closure: typing.Callable[[], float] | None = None) -> None:
         """Synchronizes the overlapped updates. Called at the end of the step."""
-        # Update learning rates dynamically before processing
-        for group in self.param_groups:
-            for p in group["params"]:
-                if p in self.param_opts:
-                    for k, v in group.items():
-                        if k != "params":
-                            self.param_opts[p].param_groups[0][k] = v
-
         self.q.join()
         torch.cuda.current_stream().wait_stream(self.stream)
 
