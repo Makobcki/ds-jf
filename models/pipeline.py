@@ -23,6 +23,7 @@ import torch.nn as nn
 
 from models.backbones.decoder import LatentDecoder
 from models.backbones.encoder import UnifiedDualHeadEncoder
+from models.backbones.hf_wrappers import HFDecoder, HFDualHeadEncoder
 from models.backbones.jamba_2d import DualSpaceJambaFlow, Jamba2DBackbone
 from models.flow.flow_matching import (
     ContinuousFlowMatching,
@@ -63,9 +64,9 @@ class DSJFPipeline(nn.Module):
 
     def __init__(
         self,
-        encoder: UnifiedDualHeadEncoder,
+        encoder: UnifiedDualHeadEncoder | HFDualHeadEncoder,
         backbone: DualSpaceJambaFlow,
-        decoder: LatentDecoder,
+        decoder: LatentDecoder | HFDecoder,
         cfm: ContinuousFlowMatching | None = None,
         latent_channels: int = 16,
         latent_size: int = 128,
@@ -102,14 +103,17 @@ class DSJFPipeline(nn.Module):
         # Default text_embed_dim to 1024 (CLIP ViT-H default)
         self.sem_align_proj = nn.Linear(encoder.semantic_dim, 1024)
 
+        # Trainable weights for auxiliary losses (Kendall et al.)
+        self.log_var_quant = nn.Parameter(torch.tensor(0.0))
+        self.log_var_router = nn.Parameter(torch.tensor(0.0))
+        self.log_var_sem = nn.Parameter(torch.tensor(0.0))
+
         if self.compile_backbone:
-            # Compile the entire Jamba2DBackbone (which contains blocks, global_attn, and normalizations) 
+            # Compile the entire Jamba2DBackbone (which contains blocks, global_attn, and normalizations)
             # to maximize cross-layer operator fusion and minimize CUDA graphs overhead.
             self.backbone.backbone = typing.cast(
                 typing.Any,
-                torch.compile(
-                    self.backbone.backbone, mode=compile_mode, dynamic=compile_dynamic
-                ),
+                torch.compile(self.backbone.backbone, mode=compile_mode, dynamic=compile_dynamic),
             )
 
     @classmethod
@@ -185,16 +189,24 @@ class DSJFPipeline(nn.Module):
                 logger.warning(f"Failed to read encoder checkpoint for semantic_dim: {e}")
 
         # Build components
-        encoder = UnifiedDualHeadEncoder(
-            spatial_dim=latent_channels, semantic_dim=encoder_semantic_dim
-        )
+        autoencoder_cfg = m.get("autoencoder")
+        if autoencoder_cfg is not None:
+            logger.info("Using Hugging Face pretrained Autoencoder and CLIP")
+            vae_path = autoencoder_cfg.get("vae_path", "madebyollin/taesd3")
+            clip_path = autoencoder_cfg.get("clip_path", "openai/clip-vit-large-patch14")
+            encoder = HFDualHeadEncoder(vae_path=vae_path, clip_path=clip_path)
+            # HF Encoder doesn't need state_dict from checkpoints/encoder.pt
+        else:
+            encoder = UnifiedDualHeadEncoder(
+                spatial_dim=latent_channels, semantic_dim=encoder_semantic_dim
+            )
 
-        if encoder_state_dict is not None:
-            logger.info("Loading pretrained encoder weights from checkpoints/encoder.pt")
-            try:
-                encoder.load_state_dict(encoder_state_dict)
-            except Exception as e:
-                logger.warning(f"Failed to load encoder: {e}")
+            if encoder_state_dict is not None:
+                logger.info("Loading pretrained encoder weights from checkpoints/encoder.pt")
+                try:
+                    encoder.load_state_dict(encoder_state_dict)
+                except Exception as e:
+                    logger.warning(f"Failed to load encoder: {e}")
 
         # Parse regularization config
         reg_cfg = m.get("regularization", {})
@@ -218,13 +230,18 @@ class DSJFPipeline(nn.Module):
             patch_size=patch_size,
         )
 
-        decoder = LatentDecoder(spatial_dim=latent_channels)
-        if os.path.exists("checkpoints/decoder.pt"):
-            logger.info("Loading pretrained decoder weights from checkpoints/decoder.pt")
-            try:
-                decoder.load_state_dict(torch.load("checkpoints/decoder.pt", map_location="cpu"))
-            except Exception as e:
-                logger.warning(f"Failed to load decoder: {e}")
+        if autoencoder_cfg is not None:
+            decoder = HFDecoder(vae_path=autoencoder_cfg.get("vae_path", "madebyollin/taesd3"))
+        else:
+            decoder = LatentDecoder(spatial_dim=latent_channels)
+            if os.path.exists("checkpoints/decoder.pt"):
+                logger.info("Loading pretrained decoder weights from checkpoints/decoder.pt")
+                try:
+                    decoder.load_state_dict(
+                        torch.load("checkpoints/decoder.pt", map_location="cpu")
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to load decoder: {e}")
 
         # Parse CFM config if training config provided
         cfm = ContinuousFlowMatching()
@@ -563,7 +580,10 @@ class DSJFPipeline(nn.Module):
             router_loss = router_loss + r_loss
 
         # 5. Combined loss
-        total_loss = flow_loss + 0.02 * quant_loss + contrastive_loss + 0.01 * router_loss
+        total_loss = flow_loss
+        total_loss = total_loss + (quant_loss * torch.exp(-self.log_var_quant) + self.log_var_quant)
+        total_loss = total_loss + (contrastive_loss * torch.exp(-self.log_var_sem) + self.log_var_sem)
+        total_loss = total_loss + (router_loss * torch.exp(-self.log_var_router) + self.log_var_router)
 
         return {
             "total_loss": total_loss,
