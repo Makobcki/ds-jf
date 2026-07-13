@@ -173,6 +173,8 @@ class BaseFlowTrainer:
         if not dist.is_initialized():
             self.model.to(self.device)
 
+        self.scaler = torch.amp.GradScaler("cuda")  # type: ignore
+
     def _compute_step_loss(
         self,
         batch: dict[str, Any],
@@ -239,9 +241,10 @@ class BaseFlowTrainer:
 
                 typing.cast(typing.Any, self.optimizer).set_micro_step(step_idx)
 
-            losses = self._compute_step_loss(batch, model_dtype)
-            loss = losses["total_loss"] / self.gradient_accumulation_steps
-            loss.backward()
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16):  # type: ignore
+                losses = self._compute_step_loss(batch, model_dtype)
+                loss = losses["total_loss"] / self.gradient_accumulation_steps
+            self.scaler.scale(loss).backward()
 
             accum_loss += losses["total_loss"].detach()
 
@@ -262,12 +265,14 @@ class BaseFlowTrainer:
                             param.grad.div_(dist.get_world_size(cp_group))
 
                 if self.grad_clip is not None:
+                    self.scaler.unscale_(self.optimizer)
                     grad_norm = torch.nn.utils.clip_grad_norm_(
                         self.model.parameters(), self.grad_clip, foreach=True
                     )
                     if self.writer is not None:
                         self.writer.add_scalar("Stats/GradNorm", grad_norm.item(), self.global_step)
-                self.optimizer.step()
+                self.scaler.step(self.optimizer)
+                self.scaler.update()
                 self.optimizer.zero_grad(set_to_none=True)
 
                 if (
@@ -400,8 +405,10 @@ class BaseFlowTrainer:
                         param.grad.div_(dist.get_world_size(cp_group))
 
             if self.grad_clip is not None:
+                self.scaler.unscale_(self.optimizer)
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
-            self.optimizer.step()
+            self.scaler.step(self.optimizer)
+            self.scaler.update()
             self.optimizer.zero_grad(set_to_none=True)
 
             if (
