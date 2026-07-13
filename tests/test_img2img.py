@@ -206,6 +206,13 @@ def test_img2img_different_prompts_different_output() -> None:
             torch.nn.init.normal_(m.cond_lin.weight, std=0.01)
             torch.nn.init.normal_(m.cond_lin.bias, std=0.01)
 
+    # Randomize the zero-initialized output projection so it produces non-zero velocity
+    for m in pipeline.backbone.output_proj.modules():
+        if isinstance(m, torch.nn.Conv2d):
+            torch.nn.init.normal_(m.weight, std=0.01)
+            if m.bias is not None:
+                torch.nn.init.normal_(m.bias, std=0.01)
+
     source = torch.randn(1, 3, 32, 32)
 
     # Two different target prompts
