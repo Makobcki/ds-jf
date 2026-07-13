@@ -214,7 +214,8 @@ class BaseFlowTrainer:
 
         self.model.train()
         # Ensure unique permutation and noise per epoch even across resumes
-        torch.manual_seed(42 + epoch)
+        # Offset by _micro_step to guarantee distinct PRNG state after loading checkpoint
+        torch.manual_seed(42 + epoch * 1000000 + getattr(self, "_micro_step", 0))
         total_loss = 0.0
         num_batches = 0
         accum_loss = 0.0

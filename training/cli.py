@@ -194,9 +194,12 @@ def main() -> None:
                 bnb.optim.AdamW8bit,  # type: ignore
                 grad_accum_steps=grad_accum,
                 lr=lr,  # type: ignore
+                betas=(0.9, 0.95),
             )
         else:
-            optimizer = torch.optim.AdamW(pipeline.parameters(), lr=lr, foreach=True)
+            optimizer = torch.optim.AdamW(
+                pipeline.parameters(), lr=lr, betas=(0.9, 0.95), foreach=True
+            )
 
         import math
 
@@ -568,9 +571,12 @@ def main() -> None:
                 bnb.optim.AdamW8bit,  # type: ignore
                 grad_accum_steps=grad_accum,
                 lr=lr,  # type: ignore
+                betas=(0.9, 0.95),
             )
         else:
-            optimizer = torch.optim.AdamW(model.parameters(), lr=lr, foreach=True)
+            optimizer = torch.optim.AdamW(
+                model.parameters(), lr=lr, betas=(0.9, 0.95), foreach=True
+            )
 
         import math
 
