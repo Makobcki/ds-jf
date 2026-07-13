@@ -119,7 +119,7 @@ class UnifiedDualHeadEncoder(nn.Module):
         # Straight-through estimator to propagate gradients to the unquantized encoder output
         quantized_flat_ste = flat_x + (quantized_flat - flat_x).detach()
         quantized = quantized_flat_ste.view(b, h, w, c).permute(0, 3, 1, 2).contiguous()
-        return quantized, commit_loss
+        return quantized, commit_loss / self.num_quantizers
 
     def forward(self, img: torch.Tensor, use_warp_specialization: bool = False) -> dict[str, Any]:
         """Forward pass of the Unified Encoder.

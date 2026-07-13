@@ -17,7 +17,7 @@ class ContrastiveLoss(nn.Module):
             temperature: Softmax temperature scaling parameter.
         """
         super().__init__()
-        self.register_buffer("temperature", torch.tensor(temperature))
+        self.temperature = nn.Parameter(torch.tensor(temperature))
 
     def forward(self, image_features: torch.Tensor, text_features: torch.Tensor) -> torch.Tensor:
         """Computes the symmetric contrastive loss.
