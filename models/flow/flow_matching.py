@@ -67,7 +67,7 @@ class ContinuousFlowMatching(nn.Module):
 
         # --- Minibatch Optimal Transport (OT-CFM) ---
         # Connect x0 and x1 with minimal distance (cost) to straighten generation paths
-        if batch_size > 1:
+        if batch_size >= 16:
             with torch.no_grad():
                 x0_flat = x0.view(batch_size, -1).to(torch.float32)
                 x1_flat = x1.view(batch_size, -1).to(torch.float32)
