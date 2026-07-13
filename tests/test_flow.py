@@ -283,7 +283,7 @@ def test_flow_matching_ot_sinkhorn_gpu() -> None:
     """Verifies that ContinuousFlowMatching uses Sinkhorn OT on GPU without exact EMD CPU syncs."""
     import unittest.mock as mock
 
-    batch_size = 4
+    batch_size = 16
     c, h, w = 16, 32, 32
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
