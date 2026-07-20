@@ -39,7 +39,6 @@ class LatentDecoder(nn.Module):
             nn.ConvTranspose2d(base_dim * 2, base_dim, kernel_size=4, stride=2, padding=1),
             nn.SiLU(),
             nn.Conv2d(base_dim, out_channels, kernel_size=3, padding=1),
-            nn.Tanh(),  # Project to [-1, 1] range
         )
 
     def forward(self, spatial_latents: torch.Tensor) -> torch.Tensor:
@@ -64,7 +63,9 @@ class LatentDecoder(nn.Module):
             out_filtered = torch.nn.functional.conv2d(
                 out, kernel_2d, padding=1, groups=self.out_channels
             )
-            # Tanh clipping preservation
-            out = out_filtered.clamp(-1.0, 1.0)
+            # Apply Tanh to project to [-1, 1] range safely AFTER filtering
+            out = torch.tanh(out_filtered)
+        else:
+            out = torch.tanh(out)
 
         return out

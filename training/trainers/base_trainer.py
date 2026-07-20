@@ -71,6 +71,7 @@ class BaseFlowTrainer:
         self.is_overfit = False
         self._ema_step_time = None
         self._ema_loss: float | None = None
+        self._ema_flow_loss: float | None = None
         self.profiler_cfg = profiler_cfg or {}
         self.profiler = None
         self.writer = None
@@ -222,7 +223,7 @@ class BaseFlowTrainer:
         num_batches = 0
         accum_loss = 0.0
 
-        model_dtype = next(self.model.parameters()).dtype
+        model_dtype = next(iter(self.model.parameters())).dtype
 
         self.optimizer.zero_grad(set_to_none=True)
 
@@ -243,7 +244,8 @@ class BaseFlowTrainer:
 
             with torch.amp.autocast("cuda", dtype=torch.bfloat16):  # type: ignore
                 losses = self._compute_step_loss(batch, model_dtype)
-                loss = losses["total_loss"] / self.gradient_accumulation_steps
+                
+            loss = losses["total_loss"].float() / self.gradient_accumulation_steps
             self.scaler.scale(loss).backward()
 
             accum_loss += losses["total_loss"].detach()
@@ -335,11 +337,14 @@ class BaseFlowTrainer:
 
                 # Micro-batch loss for real-time logging
                 mb_loss = losses["total_loss"].item()
+                mb_flow_loss = losses.get("flow_loss", losses["total_loss"]).item()
 
                 if self._ema_loss is None:
                     self._ema_loss = mb_loss
+                    self._ema_flow_loss = mb_flow_loss
                 else:
                     self._ema_loss = 0.9 * self._ema_loss + 0.1 * mb_loss
+                    self._ema_flow_loss = 0.9 * self._ema_flow_loss + 0.1 * mb_flow_loss
 
                 lr_val = self.optimizer.param_groups[0]["lr"]
 
@@ -347,6 +352,7 @@ class BaseFlowTrainer:
                     f"[bold cyan]{percentage:.1f}%[/] [dim]│[/] [bold]Step[/] [cyan]{self.global_step}[/] "
                     f"([blue]{self._micro_step}[/]/[blue]{total_microbatch}[/]) / [cyan]{total_steps_display}[/] [dim]│[/] "
                     f"[bold]Loss[/] [bold red]{self._ema_loss:.4f}[/] [dim]│[/] "
+                    f"[bold]Flow[/] [bold cyan]{self._ema_flow_loss:.4f}[/] [dim]│[/] "
                     f"[bold]Lr[/] [bold yellow]{lr_val:.2e}[/] [dim]│[/] "
                     f"[bold]Step time[/] [bold green]{step_time:.3f}s[/] [dim]│[/] "
                     f"[bold]ETA[/] [bold magenta]{eta_str}[/]"

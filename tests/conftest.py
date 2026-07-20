@@ -4,6 +4,12 @@ import pytest
 import torch
 
 
+# Ensure strict FP32 precision for numerical equivalence tests
+torch.backends.cuda.matmul.allow_tf32 = False
+torch.backends.cudnn.allow_tf32 = False
+torch.backends.cudnn.deterministic = True
+torch.backends.cudnn.benchmark = False
+
 @pytest.fixture(autouse=True)
 def setup_cuda_and_memory():
     """Ensure CUDA is available, set default device to CUDA, and clean up memory."""
