@@ -173,7 +173,7 @@ class BaseFlowTrainer:
         if not dist.is_initialized():
             self.model.to(self.device)
 
-        self.scaler = torch.amp.GradScaler("cuda")  # type: ignore
+        self.scaler = torch.amp.GradScaler("cuda", enabled=False)  # type: ignore
 
     def _compute_step_loss(
         self,

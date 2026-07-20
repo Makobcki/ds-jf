@@ -16,8 +16,9 @@ from training.config_validation import (
 from training.logger import setup_logger
 from training.utils.io import load_yaml_config
 
-torch.backends.cudnn.enabled = False
+torch.backends.cudnn.enabled = True
 torch.backends.cudnn.benchmark = False
+torch.backends.cudnn.deterministic = True
 
 if "PYTORCH_CUDA_ALLOC_CONF" not in os.environ:
     os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"  # noqa: E402
@@ -96,7 +97,7 @@ def main() -> None:
 
     # Enable TF32 for faster training on Ampere+
     torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = False
     # torch.autograd.set_detect_anomaly(True)  # Disabled to prevent CPU bottleneck
 
     logger.info("Loading configurations...")

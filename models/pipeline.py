@@ -582,8 +582,12 @@ class DSJFPipeline(nn.Module):
         # 5. Combined loss
         total_loss = flow_loss
         total_loss = total_loss + (quant_loss * torch.exp(-self.log_var_quant) + self.log_var_quant)
-        total_loss = total_loss + (contrastive_loss * torch.exp(-self.log_var_sem) + self.log_var_sem)
-        total_loss = total_loss + (router_loss * torch.exp(-self.log_var_router) + self.log_var_router)
+        total_loss = total_loss + (
+            contrastive_loss * torch.exp(-self.log_var_sem) + self.log_var_sem
+        )
+        total_loss = total_loss + (
+            router_loss * torch.exp(-self.log_var_router) + self.log_var_router
+        )
 
         return {
             "total_loss": total_loss,
