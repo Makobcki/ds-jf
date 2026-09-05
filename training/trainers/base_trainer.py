@@ -244,7 +244,7 @@ class BaseFlowTrainer:
 
             with torch.amp.autocast("cuda", dtype=torch.bfloat16):  # type: ignore
                 losses = self._compute_step_loss(batch, model_dtype)
-                
+
             loss = losses["total_loss"].float() / self.gradient_accumulation_steps
             self.scaler.scale(loss).backward()
 
@@ -339,7 +339,7 @@ class BaseFlowTrainer:
                 mb_loss = losses["total_loss"].item()
                 mb_flow_loss = losses.get("flow_loss", losses["total_loss"]).item()
 
-                if self._ema_loss is None:
+                if self._ema_loss is None or self._ema_flow_loss is None:
                     self._ema_loss = mb_loss
                     self._ema_flow_loss = mb_flow_loss
                 else:
